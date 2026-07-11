@@ -14,6 +14,7 @@ from rootfs_builder.config import dump_effective_config, load_config
 from rootfs_builder.customize import customize
 from rootfs_builder.device_packages import resolve_device_packages
 from rootfs_builder.errors import BuilderError
+from rootfs_builder.firmware import firmware_plan
 from rootfs_builder.hooks import hook_metadata
 from rootfs_builder.host import doctor_summary, inspect_host
 from rootfs_builder.image_build import build_image
@@ -150,7 +151,13 @@ def _validate_local_inputs(config) -> dict[str, Any]:
         "chroot": hook_metadata(config.hooks.chroot),
     }
     device_packages = resolve_device_packages(config)
-    return {"overlays": layers, "hooks": hooks, "device_packages": device_packages}
+    firmware = firmware_plan(config)
+    return {
+        "overlays": layers,
+        "hooks": hooks,
+        "device_packages": device_packages,
+        "firmware": firmware,
+    }
 
 
 def _command_doctor(arguments: argparse.Namespace) -> int:

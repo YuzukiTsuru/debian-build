@@ -9,6 +9,8 @@ from pathlib import Path
 from rootfs_builder.config import load_config
 from rootfs_builder.device_packages import resolve_device_packages
 from rootfs_builder.errors import BuilderError
+from rootfs_builder.perf import PerfRecorder
+from rootfs_builder.worker import stage_device_package_payloads
 from tests.helpers import write_config
 
 
@@ -96,6 +98,59 @@ packages:
             )
             with self.assertRaisesRegex(BuilderError, "matched nothing"):
                 resolve_device_packages(load_config(config_path))
+
+    def test_resolves_yaml_package_refs_and_stages_deferred_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config_path = write_config(root)
+            package_root = root / "packages/arm64"
+            common = package_root / "common"
+            platform = package_root / "platform"
+            select = package_root / "select"
+            first_boot = common / "first_1.0_all.deb"
+            platform_deb = platform / "platform_1.0_arm64.deb"
+            select_deb = select / "select_1.0_all.deb"
+            build_deb(first_boot, "first", "all")
+            build_deb(platform_deb, "platform", "arm64")
+            build_deb(select_deb, "select", "all")
+            definition = root / "devices/test-device/device.yaml"
+            definition.write_text(
+                definition.read_text().replace(
+                    "packages:\n",
+                    "packages:\n"
+                    "  refs:\n"
+                    "    - path: arm64/common/*.deb\n"
+                    "      install: first-boot\n"
+                    "      priority: 2\n"
+                    "      category: multimedia\n"
+                    "    - path: arm64/platform/platform_1.0_arm64.deb\n"
+                    "      install: first-boot\n"
+                    "      priority: 4\n"
+                    "      category: platform\n"
+                    "    - path: arm64/select/select_1.0_all.deb\n"
+                    "      install: select\n",
+                ),
+                encoding="utf-8",
+            )
+
+            packages = resolve_device_packages(load_config(config_path))
+            self.assertEqual(
+                [(item["package"], item["install_action"], item.get("priority")) for item in packages],
+                [
+                    ("first", "first-boot", 2),
+                    ("platform", "first-boot", 4),
+                    ("select", "select", 3),
+                ],
+            )
+
+            rootfs = root / "rootfs"
+            rootfs.mkdir()
+            stage_device_package_payloads(rootfs, packages, PerfRecorder())
+            self.assertTrue((rootfs / "packages/first-boot/2/first_1.0_all.deb").is_file())
+            self.assertTrue(
+                (rootfs / "packages/first-boot/4/platform_1.0_arm64.deb").is_file()
+            )
+            self.assertTrue((rootfs / "packages/select/select_1.0_all.deb").is_file())
 
 
 if __name__ == "__main__":

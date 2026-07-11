@@ -5,7 +5,7 @@ import os
 import shutil
 import stat
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Iterable
 
 from rootfs_builder.config import BuildConfig
 from rootfs_builder.errors import BuilderError
@@ -31,28 +31,47 @@ def _lexical_link_is_safe(relative: PurePosixPath, target: str) -> bool:
     return True
 
 
-def _entries(layer: Path) -> list[Path]:
+def _excluded(relative: PurePosixPath, excludes: tuple[PurePosixPath, ...]) -> bool:
+    return any(
+        relative == exclude
+        or relative.parts[: len(exclude.parts)] == exclude.parts
+        for exclude in excludes
+    )
+
+
+def _normalize_excludes(excludes: Iterable[str] = ()) -> tuple[PurePosixPath, ...]:
+    return tuple(PurePosixPath(item) for item in excludes)
+
+
+def _entries(layer: Path, excludes: Iterable[str] = ()) -> list[Path]:
+    exclude_paths = _normalize_excludes(excludes)
     result: list[Path] = []
     for root, directories, files in os.walk(layer, topdown=True, followlinks=False):
         root_path = Path(root)
+        root_relative = PurePosixPath(root_path.relative_to(layer).as_posix())
+        if root_relative != PurePosixPath(".") and _excluded(root_relative, exclude_paths):
+            directories[:] = []
+            continue
         directories.sort()
         files.sort()
         # os.walk lists directory symlinks in directories; keep them as entries but
         # prevent traversal.
         symlink_dirs = [name for name in directories if (root_path / name).is_symlink()]
         directories[:] = [name for name in directories if name not in symlink_dirs]
-        result.extend(root_path / name for name in symlink_dirs)
-        result.extend(root_path / name for name in directories)
-        result.extend(root_path / name for name in files)
+        for name in [*symlink_dirs, *directories, *files]:
+            path = root_path / name
+            relative = PurePosixPath(path.relative_to(layer).as_posix())
+            if not _excluded(relative, exclude_paths):
+                result.append(path)
     return sorted(result, key=lambda item: (len(item.relative_to(layer).parts), str(item)))
 
 
-def validate_layer(layer: Path) -> dict[str, Any]:
+def validate_layer(layer: Path, excludes: Iterable[str] = ()) -> dict[str, Any]:
     if not layer.is_dir():
         raise BuilderError(f"overlay layer is not a directory: {layer}")
     digest = hashlib.sha256()
     count = 0
-    for source in _entries(layer):
+    for source in _entries(layer, excludes):
         relative = PurePosixPath(source.relative_to(layer).as_posix())
         if any(part in {"", ".", ".."} for part in relative.parts):
             raise BuilderError(f"unsafe overlay path: {relative}")
@@ -80,15 +99,18 @@ def validate_layer(layer: Path) -> dict[str, Any]:
 
 
 def resolve_layers(config: BuildConfig) -> list[dict[str, Any]]:
-    path = config.device.overlays
-    details = validate_layer(path)
-    return [
-        {
-            "name": f"device:{config.device.name}",
-            "path": str(path),
-            **details,
-        }
-    ]
+    layers: list[dict[str, Any]] = []
+    for layer in config.device.overlay_layers:
+        details = validate_layer(layer.path, layer.exclude)
+        layers.append(
+            {
+                "name": layer.name,
+                "path": str(layer.path),
+                "exclude": list(layer.exclude),
+                **details,
+            }
+        )
+    return layers
 
 
 def _remove(path: Path) -> None:
@@ -120,7 +142,8 @@ def apply_layers(rootfs: Path, layers: list[dict[str, Any]]) -> list[dict[str, s
     for layer in layers:
         name = str(layer["name"])
         source_root = Path(str(layer["path"]))
-        for source in _entries(source_root):
+        excludes = tuple(str(item) for item in layer.get("exclude", []))
+        for source in _entries(source_root, excludes):
             relative = source.relative_to(source_root)
             relative_text = relative.as_posix()
             _ensure_safe_parents(rootfs, relative)

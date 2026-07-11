@@ -3,6 +3,8 @@ __pycache__/
 *.py[cod]
 /src/*.egg-info/
 
+docs/
+
 # Local development tools
 /.venv/
 /.ruff_cache/

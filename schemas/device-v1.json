@@ -35,7 +35,67 @@
             "debug": {"$ref": "#/$defs/packageSelectors"}
           }
         },
-        "device": {"$ref": "#/$defs/packageSelectors"}
+        "device": {"$ref": "#/$defs/packageSelectors"},
+        "refs": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {"type": "string", "pattern": "^[^/].*\\.deb$"},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                  "path": {"type": "string", "pattern": "^[^/].*\\.deb$"},
+                  "install": {"enum": ["install", "unpack", "first-boot", "select"]},
+                  "priority": {"type": "integer", "minimum": 1, "maximum": 5},
+                  "category": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]+$"}
+                }
+              }
+            ]
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "overlays": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "layers": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {"type": "string", "minLength": 1},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                  "path": {"type": "string", "minLength": 1},
+                  "name": {"type": "string", "minLength": 1},
+                  "exclude": {
+                    "type": "array",
+                    "items": {"type": "string", "pattern": "^[^/].*$"},
+                    "uniqueItems": true
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "firmware": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "directory": {"type": "string", "minLength": 1},
+        "wifi": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^PACKAGE_[A-Z0-9_]+_FIRMWARE$"},
+          "uniqueItems": true
+        }
       }
     }
   },

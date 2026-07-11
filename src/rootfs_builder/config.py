@@ -20,7 +20,9 @@ _NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]*[$]?$", re.ASCII)
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:-]+$")
 _PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*(?::[a-z0-9]+)?(?:=[^\s]+)?$")
 _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_FIRMWARE_RE = re.compile(r"^PACKAGE_[A-Z0-9_]+_FIRMWARE$")
 _FORMATS = {"tar.zst", "tar.xz"}
+_PACKAGE_INSTALL_ACTIONS = {"install", "unpack", "first-boot", "select"}
 _SIZE_RE = re.compile(r"^(\d+)(B|KiB|MiB|GiB|TiB)?$", re.IGNORECASE)
 
 
@@ -153,7 +155,29 @@ class DevicePackagesConfig:
     vendor: tuple[str, ...] = ()
     debug: tuple[str, ...] = ()
     device: tuple[str, ...] = ()
+    refs: tuple["DevicePackageRefConfig", ...] = ()
     install_mode: str = "install"
+
+
+@dataclass(frozen=True)
+class DevicePackageRefConfig:
+    path: str
+    install_action: str
+    priority: int = 3
+    category: str = "ref"
+
+
+@dataclass(frozen=True)
+class OverlayLayerConfig:
+    name: str
+    path: Path
+    exclude: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FirmwareConfig:
+    directory: Path | None = None
+    wifi: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -163,6 +187,8 @@ class DeviceConfig:
     definition_path: Path
     definition_sha256: str
     overlays: Path
+    overlay_layers: tuple[OverlayLayerConfig, ...]
+    firmware: FirmwareConfig
     common_packages_directory: Path
     packages_directory: Path
     architectures: tuple[str, ...]
@@ -485,6 +511,125 @@ def _package_patterns(value: Any, where: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(patterns))
 
 
+def _safe_relative_path(value: str, where: str) -> str:
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts or "\\" in value:
+        raise ConfigError(f"{where} contains unsafe path {value!r}")
+    return path.as_posix()
+
+
+def _parse_overlay_layers(value: Any, device_directory: Path, name: str) -> tuple[OverlayLayerConfig, ...]:
+    data = _mapping(value, f"device {name}.overlays")
+    _unknown(data, {"layers"}, f"device {name}.overlays")
+    layers: list[OverlayLayerConfig] = []
+    for index, item in enumerate(_list(data.get("layers"), f"device {name}.overlays.layers")):
+        where = f"device {name}.overlays.layers[{index}]"
+        if isinstance(item, str):
+            path = _relative_or_absolute_path(item, device_directory)
+            layer_name = path.name or f"layer-{index + 1}"
+            exclude: tuple[str, ...] = ()
+        else:
+            layer_data = _mapping(item, where)
+            _unknown(layer_data, {"path", "name", "exclude"}, where)
+            path_value = layer_data.get("path")
+            if not isinstance(path_value, str) or not path_value:
+                raise ConfigError(f"{where}.path must be a path")
+            path = _relative_or_absolute_path(path_value, device_directory)
+            layer_name_value = layer_data.get("name", path.name or f"layer-{index + 1}")
+            if not isinstance(layer_name_value, str) or not layer_name_value.strip():
+                raise ConfigError(f"{where}.name must be a non-empty string")
+            layer_name = layer_name_value
+            exclude = tuple(
+                dict.fromkeys(
+                    _safe_relative_path(pattern, f"{where}.exclude")
+                    for pattern in _str_list(layer_data.get("exclude"), f"{where}.exclude")
+                )
+            )
+        if not path.is_dir():
+            raise ConfigError(f"overlay layer directory does not exist: {path}")
+        layers.append(OverlayLayerConfig(name=f"extra:{layer_name}", path=path, exclude=exclude))
+    return tuple(layers)
+
+
+def _parse_firmware(value: Any, device_directory: Path, name: str) -> FirmwareConfig:
+    data = _mapping(value, f"device {name}.firmware")
+    _unknown(data, {"directory", "wifi"}, f"device {name}.firmware")
+    directory_value = data.get("directory")
+    directory: Path | None = None
+    if directory_value is not None:
+        if not isinstance(directory_value, str) or not directory_value:
+            raise ConfigError(f"device {name}.firmware.directory must be a path")
+        directory = _relative_or_absolute_path(directory_value, device_directory)
+        if not directory.is_dir():
+            raise ConfigError(f"firmware overlay directory does not exist: {directory}")
+        if not (directory / "wifi-firmware").is_dir():
+            raise ConfigError(f"firmware overlay is missing wifi-firmware: {directory}")
+    wifi = tuple(dict.fromkeys(_str_list(data.get("wifi"), f"device {name}.firmware.wifi")))
+    for item in wifi:
+        if not _FIRMWARE_RE.fullmatch(item):
+            raise ConfigError(f"invalid firmware selector: {item!r}")
+    if wifi and directory is None:
+        raise ConfigError(f"device {name}.firmware.directory is required when wifi is set")
+    return FirmwareConfig(directory=directory, wifi=wifi)
+
+
+def _parse_package_install_action(value: Any, where: str, default: str) -> str:
+    if value is None:
+        return default
+    if value == "first_boot":
+        return "first-boot"
+    if not isinstance(value, str) or value not in _PACKAGE_INSTALL_ACTIONS:
+        raise ConfigError(
+            f"{where} must be one of: {', '.join(sorted(_PACKAGE_INSTALL_ACTIONS))}"
+        )
+    return value
+
+
+def _parse_package_refs(
+    value: Any,
+    name: str,
+    default_install_action: str,
+) -> tuple[DevicePackageRefConfig, ...]:
+    refs: list[DevicePackageRefConfig] = []
+    for index, item in enumerate(_list(value, f"device {name}.packages.refs")):
+        where = f"device {name}.packages.refs[{index}]"
+        if isinstance(item, str):
+            path = _package_patterns([item], where)[0]
+            refs.append(
+                DevicePackageRefConfig(
+                    path=path,
+                    install_action=default_install_action,
+                )
+            )
+            continue
+        data = _mapping(item, where)
+        _unknown(data, {"path", "install", "priority", "category"}, where)
+        path_value = data.get("path")
+        if not isinstance(path_value, str) or not path_value:
+            raise ConfigError(f"{where}.path must be a package path")
+        path = _package_patterns([path_value], f"{where}.path")[0]
+        install_action = _parse_package_install_action(
+            data.get("install"),
+            f"{where}.install",
+            default_install_action,
+        )
+        priority = _integer(data.get("priority", 3), f"{where}.priority", 1)
+        if priority > 5:
+            raise ConfigError(f"{where}.priority must be at most 5")
+        category = data.get("category", "ref")
+        if not isinstance(category, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", category):
+            raise ConfigError(f"{where}.category must be a safe label")
+        refs.append(
+            DevicePackageRefConfig(
+                path=path,
+                install_action=install_action,
+                priority=priority,
+                category=category,
+            )
+        )
+    return tuple(refs)
+
+
 def _parse_device(
     value: Any,
     base: Path,
@@ -512,7 +657,10 @@ def _parse_device(
     definition = _mapping(definition_raw, f"device {name}")
     _unknown(
         definition,
-        {"version", "name", "architectures", "distributions", "packages"},
+        {
+            "version", "name", "architectures", "distributions", "overlays",
+            "firmware", "packages",
+        },
         f"device {name}",
     )
     if _integer(definition.get("version", 1), f"device {name}.version") != 1:
@@ -536,13 +684,20 @@ def _parse_device(
     if distribution not in distributions:
         raise ConfigError(f"device {name} does not support distribution {distribution}")
     package_data = _mapping(definition.get("packages"), f"device {name}.packages")
-    _unknown(package_data, {"common", "device", "install_mode"}, f"device {name}.packages")
+    _unknown(
+        package_data,
+        {"common", "device", "install_mode", "refs"},
+        f"device {name}.packages",
+    )
     common = _mapping(package_data.get("common"), f"device {name}.packages.common")
     _unknown(common, {"wifi", "vendor", "debug"}, f"device {name}.packages.common")
     install_mode = package_data.get("install_mode", "install")
     if install_mode not in {"install", "unpack"}:
         raise ConfigError(f"device {name}.packages.install_mode must be install or unpack")
+    refs = _parse_package_refs(package_data.get("refs"), name, install_mode)
     overlays = device_directory / "overlays"
+    extra_layers = _parse_overlay_layers(definition.get("overlays"), device_directory, name)
+    firmware = _parse_firmware(definition.get("firmware"), device_directory, name)
     common_packages_directory = root.parent / "packages"
     packages_directory = device_directory / "packages"
     if not overlays.is_dir():
@@ -559,6 +714,22 @@ def _parse_device(
         definition_path=definition_path,
         definition_sha256=hashlib.sha256(definition_path.read_bytes()).hexdigest(),
         overlays=overlays,
+        overlay_layers=(
+            *extra_layers,
+            *(
+                (
+                    OverlayLayerConfig(
+                        name="firmware",
+                        path=firmware.directory,
+                        exclude=("firmware.sh", "wifi-firmware"),
+                    ),
+                )
+                if firmware.directory is not None
+                else ()
+            ),
+            OverlayLayerConfig(name=f"device:{name}", path=overlays),
+        ),
+        firmware=firmware,
         common_packages_directory=common_packages_directory,
         packages_directory=packages_directory,
         architectures=architectures,
@@ -568,6 +739,7 @@ def _parse_device(
             vendor=_package_patterns(common.get("vendor"), f"device {name}.packages.common.vendor"),
             debug=_package_patterns(common.get("debug"), f"device {name}.packages.common.debug"),
             device=_package_patterns(package_data.get("device"), f"device {name}.packages.device"),
+            refs=refs,
             install_mode=install_mode,
         ),
     )

@@ -40,11 +40,18 @@ def _deb_field(path: Path, field: str) -> str:
 def resolve_device_packages(config: BuildConfig) -> list[dict[str, Any]]:
     selection = config.device.packages
     common = config.device.common_packages_directory
-    candidates: list[tuple[str, Path]] = []
+    candidates: list[tuple[str, Path, dict[str, Any]]] = []
     for category in ("wifi", "vendor", "debug"):
         patterns = getattr(selection, category)
         candidates.extend(
-            (f"common:{category}", path)
+            (
+                f"common:{category}",
+                path,
+                {
+                    "source": "selector",
+                    "install_action": selection.install_mode,
+                },
+            )
             for path in _selected_files(
                 common / category,
                 patterns,
@@ -52,17 +59,42 @@ def resolve_device_packages(config: BuildConfig) -> list[dict[str, Any]]:
             )
         )
     candidates.extend(
-        ("device", path)
+        (
+            "device",
+            path,
+            {
+                "source": "selector",
+                "install_action": selection.install_mode,
+            },
+        )
         for path in _selected_files(
             config.device.packages_directory,
             selection.device,
             f"devices/{config.device.name}/packages",
         )
     )
+    for ref in selection.refs:
+        candidates.extend(
+            (
+                ref.category,
+                path,
+                {
+                    "source": "ref",
+                    "install_action": ref.install_action,
+                    "priority": ref.priority,
+                    "selector": ref.path,
+                },
+            )
+            for path in _selected_files(
+                common,
+                (ref.path,),
+                f"packages/{ref.path}",
+            )
+        )
     packages: list[dict[str, Any]] = []
     names: dict[str, Path] = {}
     seen_paths: set[Path] = set()
-    for category, path in candidates:
+    for category, path, extra in candidates:
         if path in seen_paths:
             continue
         seen_paths.add(path)
@@ -89,6 +121,7 @@ def resolve_device_packages(config: BuildConfig) -> list[dict[str, Any]]:
                 "version": version,
                 "architecture": architecture,
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                **extra,
             }
         )
     return packages

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import platform
 import shutil
 import subprocess
@@ -138,7 +137,15 @@ def inspect_host(config: BuildConfig | None = None, *, stage: str = "all") -> li
         else:
             checks.append(CheckResult("archive-keyring", True, str(config.keyring)))
         selections = config.device.packages
-        if any((selections.wifi, selections.vendor, selections.debug, selections.device)):
+        if any(
+            (
+                selections.wifi,
+                selections.vendor,
+                selections.debug,
+                selections.device,
+                selections.refs,
+            )
+        ):
             checks.append(_command_check("dpkg-deb", "dpkg"))
         if stage != "image" and config.architecture != host_architecture():
             checks.append(_binfmt_check(config.architecture))

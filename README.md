@@ -123,6 +123,7 @@ packages/
   wifi/                   公共 Wi-Fi/固件包
   vendor/                 公共厂商私有包
   debug/                  公共调试包
+  arm64/<group>/          可由 device.yaml refs 直接引用的板级/平台包
 devices/<device>/
   device.yaml             设备能力和包选择
   overlays/               直接复制到 rootfs /
@@ -140,7 +141,7 @@ device:
   name: my-board
 ```
 
-设备 overlay 不再按发行版或架构分层，`devices/my-board/overlays` 的内容直接以
+设备默认 overlay 不再按发行版或架构分层，`devices/my-board/overlays` 的内容直接以
 rootfs `/` 为根复制。例如：
 
 ```text
@@ -159,6 +160,16 @@ name: my-board
 architectures: [arm64]
 distributions: [debian, ubuntu]
 
+overlays:
+  layers:
+    - ../../board-overlays/common
+    - path: ../../board-overlays/debug
+      name: debug
+
+firmware:
+  directory: ../../board-overlays/overlay-firmware
+  wifi: [PACKAGE_AIC8800_SDIO_FIRMWARE]
+
 packages:
   install_mode: install       # install | unpack
   common:
@@ -166,15 +177,33 @@ packages:
     vendor: [vendor-runtime_1.2_arm64.deb]
     debug: []
   device: [board-daemon_*.deb]
+  refs:
+    - path: arm64/chromium/*.deb
+      install: first-boot
+      priority: 2
+      category: chromium
+    - path: arm64/ethernet/*.deb
+      install: select
+      category: ethernet
+    - path: arm64/xserver/xserver-xorg-mesa-g57_*.deb
+      install: first-boot
+      priority: 1
+      category: xserver
 ```
 
-选择器是相对对应包目录的文件名或单层 glob，每个选择器都必须至少匹配一个 `.deb`。
-安装前会读取并记录 Package、Version、Architecture、分类和 SHA-256；架构必须是目标
-架构或 `all`，同名包不能重复选择。`install` 使用 chroot 内的 APT 完成解包、依赖解析
-和配置；`unpack` 只执行 `dpkg --unpack`，适合由首次启动流程完成配置的特殊设备。
-`install` 会先用 APT simulation 检查依赖；已有依赖满足时直接安装，只有缺少依赖时
-才更新软件源索引。框架会在 bootstrap 中强制包含 `apt`，保证 Debian 与 Ubuntu 的
-行为一致。
+`overlays.layers` 按顺序应用，最后仍会应用 `devices/<device>/overlays`。`firmware`
+用于 lichee 风格的 `overlay-firmware`：普通系统文件会作为 overlay 应用，`firmware.sh`
+和 `wifi-firmware/` 不会直接复制到 rootfs；`wifi` 中选择的固件会复制到
+`/lib/firmware`。
+
+选择器是相对对应包目录的文件名或 glob，每个选择器都必须至少匹配一个 `.deb`。
+`common` 相对 `packages/wifi|vendor|debug`，`device` 相对 `devices/<device>/packages`，
+`refs` 相对顶层 `packages/`。安装前会读取并记录 Package、Version、Architecture、
+分类和 SHA-256；架构必须是目标架构或 `all`，同名包不能重复选择。`install` 使用
+chroot 内的 APT 完成解包、依赖解析和配置；`unpack` 只执行 `dpkg --unpack`。
+`first-boot` 会复制到 `/packages/first-boot/<priority>/`，`select` 会复制到
+`/packages/select/`，供 overlay 中的一次性启动脚本或人工流程处理。框架会在 bootstrap
+中强制包含 `apt`，保证 Debian 与 Ubuntu 的行为一致。
 
 Pre/post hooks 在 namespace 内运行，并获得：
 

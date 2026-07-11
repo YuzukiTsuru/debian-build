@@ -10,7 +10,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator
 
 from rootfs_builder.archive import (
     create_archive,
@@ -20,6 +20,7 @@ from rootfs_builder.command import run
 from rootfs_builder.config import BuildConfig, UserConfig, load_config
 from rootfs_builder.device_packages import resolve_device_packages
 from rootfs_builder.errors import BuilderError
+from rootfs_builder.firmware import apply_firmware
 from rootfs_builder.hooks import host_hook_environment, run_host_hooks
 from rootfs_builder.image import create_sparse_ext4
 from rootfs_builder.overlay import apply_layers, resolve_layers
@@ -201,10 +202,31 @@ def configure_packages(
                 config=config,
                 log=log,
             )
-    if device_packages:
-        install_device_packages(
-            rootfs, config, device_packages, perf, log, apt_updated=apt_updated
-        )
+    staged_packages = [
+        item
+        for item in device_packages
+        if item.get("install_action") in {"first-boot", "select"}
+    ]
+    install_packages = [
+        item
+        for item in device_packages
+        if item.get("install_action") in {"install", "unpack"}
+    ]
+    stage_device_package_payloads(rootfs, staged_packages, perf)
+    for mode in ("install", "unpack"):
+        mode_packages = [
+            item for item in install_packages if item.get("install_action") == mode
+        ]
+        if mode_packages:
+            install_device_packages(
+                rootfs,
+                config,
+                mode_packages,
+                install_mode=mode,
+                perf=perf,
+                log=log,
+                apt_updated=apt_updated,
+            )
     if config.system.locale:
         locale_gen = rootfs / "usr/sbin/locale-gen"
         if not locale_gen.exists():
@@ -234,9 +256,10 @@ def install_device_packages(
     rootfs: Path,
     config: BuildConfig,
     packages: list[dict[str, Any]],
+    *,
+    install_mode: str,
     perf: PerfRecorder,
     log,
-    *,
     apt_updated: bool,
 ) -> None:
     # Keep potentially large firmware/vendor packages on the work filesystem,
@@ -251,7 +274,7 @@ def install_device_packages(
             shutil.copyfile(source, directory / filename)
             targets.append(f"/var/tmp/rootfs-builder-debs/{filename}")
         details = {
-            "mode": config.device.packages.install_mode,
+            "mode": install_mode,
             "packages": [
                 {
                     "package": item["package"],
@@ -261,7 +284,7 @@ def install_device_packages(
                 for item in packages
             ],
         }
-        if config.device.packages.install_mode == "install" and not apt_updated:
+        if install_mode == "install" and not apt_updated:
             with perf.measure("device_deb_dependency_probe"):
                 probe = chroot_run(
                     rootfs,
@@ -280,7 +303,7 @@ def install_device_packages(
                         rootfs, ["apt-get", "update"], config=config, log=log
                     )
         with perf.measure("device_deb_install", details):
-            if config.device.packages.install_mode == "install":
+            if install_mode == "install":
                 command = [
                     "apt-get", "install", "--yes", "--no-install-recommends", *targets
                 ]
@@ -289,6 +312,47 @@ def install_device_packages(
             chroot_run(rootfs, command, config=config, log=log)
     finally:
         shutil.rmtree(directory, ignore_errors=True)
+
+
+def stage_device_package_payloads(
+    rootfs: Path,
+    packages: list[dict[str, Any]],
+    perf: PerfRecorder,
+) -> None:
+    if not packages:
+        return
+    details = {
+        "packages": [
+            {
+                "package": item["package"],
+                "version": item["version"],
+                "category": item["category"],
+                "install_action": item["install_action"],
+                **(
+                    {"priority": item["priority"]}
+                    if item.get("priority") is not None
+                    else {}
+                ),
+            }
+            for item in packages
+        ],
+    }
+    with perf.measure("device_deb_stage", details):
+        for package in packages:
+            action = package["install_action"]
+            if action == "first-boot":
+                destination = (
+                    rootfs / "packages/first-boot" / str(package.get("priority", 3))
+                )
+            elif action == "select":
+                destination = rootfs / "packages/select"
+            else:
+                raise BuilderError(f"cannot stage package action: {action}")
+            destination.mkdir(parents=True, exist_ok=True)
+            target = destination / Path(package["path"]).name
+            if target.exists():
+                raise BuilderError(f"staged package destination already exists: {target}")
+            shutil.copy2(Path(package["path"]), target)
 
 
 def _exists_in_chroot(rootfs: Path, database: str, name: str, config: BuildConfig, log) -> bool:
@@ -449,7 +513,7 @@ def execute(job_path: Path) -> None:
     rootfs = Path(job["rootfs"])
     report_path = Path(job["report"])
     perf = PerfRecorder()
-    report: dict[str, Any] = {"overlay_conflicts": [], "hooks": []}
+    report: dict[str, Any] = {"overlay_conflicts": [], "hooks": [], "firmware": []}
     with Path(job["log"]).open("a", encoding="utf-8") as log:
         with perf.measure("archive_extract"):
             run(tar_extract_args(base, rootfs), log=log)
@@ -496,6 +560,8 @@ def execute(job_path: Path) -> None:
                     )
                 with perf.measure("device_overlay"):
                     report["overlay_conflicts"] = apply_layers(rootfs, layers)
+                with perf.measure("firmware"):
+                    report["firmware"] = apply_firmware(rootfs, config)
                 with perf.measure("post_overlay_hooks"):
                     report["hooks"].extend(
                         run_host_hooks(
