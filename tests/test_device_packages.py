@@ -92,7 +92,10 @@ packages:
             definition = root / "devices/test-device/device.yaml"
             definition.write_text(
                 definition.read_text().replace(
-                    "wifi: []", 'wifi: ["missing_*.deb"]'
+                    "packages:\n",
+                    "packages:\n"
+                    "  common:\n"
+                    '    wifi: ["missing_*.deb"]\n',
                 ),
                 encoding="utf-8",
             )
@@ -103,10 +106,10 @@ packages:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             config_path = write_config(root)
-            package_root = root / "packages/arm64"
-            common = package_root / "common"
-            platform = package_root / "platform"
-            select = package_root / "select"
+            package_root = root / "packages"
+            common = package_root / "common/arm64"
+            platform = package_root / "platform/arm64"
+            select = package_root / "select/arm64"
             first_boot = common / "first_1.0_all.deb"
             platform_deb = platform / "platform_1.0_arm64.deb"
             select_deb = select / "select_1.0_all.deb"
@@ -119,15 +122,15 @@ packages:
                     "packages:\n",
                     "packages:\n"
                     "  refs:\n"
-                    "    - path: arm64/common/*.deb\n"
+                    "    - path: common/arm64/*.deb\n"
                     "      install: first-boot\n"
                     "      priority: 2\n"
                     "      category: multimedia\n"
-                    "    - path: arm64/platform/platform_1.0_arm64.deb\n"
+                    "    - path: platform/arm64/platform_1.0_arm64.deb\n"
                     "      install: first-boot\n"
                     "      priority: 4\n"
                     "      category: platform\n"
-                    "    - path: arm64/select/select_1.0_all.deb\n"
+                    "    - path: select/arm64/select_1.0_all.deb\n"
                     "      install: select\n",
                 ),
                 encoding="utf-8",

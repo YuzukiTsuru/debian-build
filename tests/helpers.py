@@ -13,8 +13,7 @@ def write_config(
     architecture: str = "arm64",
     extra: str = "",
 ) -> Path:
-    for category in ("wifi", "vendor", "debug"):
-        (directory / "packages" / category).mkdir(parents=True, exist_ok=True)
+    (directory / "packages").mkdir(parents=True, exist_ok=True)
     (directory / "devices/test-device/overlays").mkdir(parents=True, exist_ok=True)
     (directory / "devices/test-device/packages").mkdir(parents=True, exist_ok=True)
     (directory / "devices/test-device/device.yaml").write_text(
@@ -25,10 +24,6 @@ architectures: [{architecture}]
 distributions: [{distribution}]
 packages:
   install_mode: install
-  common:
-    wifi: []
-    vendor: []
-    debug: []
   device: []
 """,
         encoding="utf-8",

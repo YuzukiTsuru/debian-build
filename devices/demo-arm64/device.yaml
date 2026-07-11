@@ -3,10 +3,160 @@ name: demo-arm64
 architectures: [arm64]
 distributions: [debian]
 
+overlays:
+  layers:
+    - path: ../../overlays/lichee/base
+      name: lichee-base
+    - path: ../../overlays/lichee/debug
+      name: lichee-debug
+
+firmware:
+  directory: ../../overlays/lichee/firmware
+  wifi: [PACKAGE_AIC8800_SDIO_FIRMWARE]
+
 packages:
   install_mode: install
-  common:
-    wifi: []
-    vendor: []
-    debug: []
   device: []
+  refs:
+    - path: chromium/arm64/*.deb
+      install: first-boot
+      priority: 2
+      category: chromium
+    - path: gst-omx-generic1.0/arm64/gst-omx-listcomponents_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-omx-generic1.0/arm64/gstreamer1.0-omx-allwinner_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-omx-generic1.0/arm64/gstreamer1.0-omx-allwinner-config_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-base1.0/arm64/gir1.2-gst-plugins-base-1.0_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-base1.0/arm64/gstreamer1.0-alsa_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-base1.0/arm64/gstreamer1.0-gl_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-base1.0/arm64/gstreamer1.0-plugins-base_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-base1.0/arm64/gstreamer1.0-plugins-base-apps_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-base1.0/arm64/gstreamer1.0-x_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-base1.0/arm64/libgstreamer-gl1.0-0_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-base1.0/arm64/libgstreamer-plugins-base1.0-0_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-base1.0/arm64/libgstreamer-plugins-base1.0-dev_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-bad1.0/arm64/gstreamer1.0-plugins-bad_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-bad1.0/arm64/gstreamer1.0-plugins-bad-apps_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-bad1.0/arm64/libgstreamer-plugins-bad1.0-0_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-bad1.0/arm64/libgstreamer-plugins-bad1.0-dev_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-good1.0/arm64/gstreamer1.0-plugins-good_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-good1.0/arm64/gstreamer1.0-pulseaudio_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gst-plugins-ugly1.0/arm64/gstreamer1.0-plugins-ugly_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gstreamer/arm64/gstreamer1.0-tools_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gstreamer/arm64/libgstreamer1.0-dev_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: gstreamer/arm64/libgstreamer1.0-0_*.deb
+      install: first-boot
+      priority: 4
+      category: gstreamer
+    - path: glmark2/arm64/glmark2-data_*.deb
+      install: first-boot
+      priority: 5
+      category: glmark2
+    - path: glmark2/arm64/glmark2-es2-x11_*.deb
+      install: first-boot
+      priority: 5
+      category: glmark2
+    - path: glmark2/arm64/glmark2-drm_*.deb
+      install: first-boot
+      priority: 5
+      category: glmark2
+    - path: glmark2/arm64/glmark2-wayland_*.deb
+      install: first-boot
+      priority: 5
+      category: glmark2
+    - path: glmark2/arm64/glmark2-es2-drm_*.deb
+      install: first-boot
+      priority: 5
+      category: glmark2
+    - path: glmark2/arm64/glmark2-x11_*.deb
+      install: first-boot
+      priority: 5
+      category: glmark2
+    - path: glmark2/arm64/glmark2-es2-wayland_*.deb
+      install: first-boot
+      priority: 5
+      category: glmark2
+    - path: libAWIspApi/arm64/libAWIspApi_601_*.deb
+      install: first-boot
+      priority: 2
+      category: isp
+    - path: libcedarc/arm64/libcedarc-dev_1.0.0_*.deb
+      install: first-boot
+      priority: 2
+      category: codec
+    - path: npu/arm64/npu-runtime_1.13.0_*.deb
+      install: first-boot
+      priority: 2
+      category: npu
+    - path: xserver/arm64/xserver-xorg-mesa-g57_*.deb
+      install: first-boot
+      priority: 1
+      category: xserver
+    - path: ethernet/arm64/*.deb
+      install: select
+      category: ethernet
+    - path: others/arm64/*.deb
+      install: select
+      category: others

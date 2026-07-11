@@ -120,10 +120,7 @@ out/dist/                 定制压缩包和 ext4 镜像
 out/logs/                 可独立归档的完整构建日志
 out/perf/                 各构建/安装阶段的结构化耗时
 packages/
-  wifi/                   公共 Wi-Fi/固件包
-  vendor/                 公共厂商私有包
-  debug/                  公共调试包
-  arm64/<group>/          可由 device.yaml refs 直接引用的板级/平台包
+  <group>/arm64/          可由 device.yaml refs 直接引用的板级/平台包
 devices/<device>/
   device.yaml             设备能力和包选择
   overlays/               直接复制到 rootfs /
@@ -172,20 +169,16 @@ firmware:
 
 packages:
   install_mode: install       # install | unpack
-  common:
-    wifi: [wifi-firmware_*.deb]
-    vendor: [vendor-runtime_1.2_arm64.deb]
-    debug: []
   device: [board-daemon_*.deb]
   refs:
-    - path: arm64/chromium/*.deb
+    - path: chromium/arm64/*.deb
       install: first-boot
       priority: 2
       category: chromium
-    - path: arm64/ethernet/*.deb
+    - path: ethernet/arm64/*.deb
       install: select
       category: ethernet
-    - path: arm64/xserver/xserver-xorg-mesa-g57_*.deb
+    - path: xserver/arm64/xserver-xorg-mesa-g57_*.deb
       install: first-boot
       priority: 1
       category: xserver
@@ -197,8 +190,9 @@ packages:
 `/lib/firmware`。
 
 选择器是相对对应包目录的文件名或 glob，每个选择器都必须至少匹配一个 `.deb`。
-`common` 相对 `packages/wifi|vendor|debug`，`device` 相对 `devices/<device>/packages`，
-`refs` 相对顶层 `packages/`。安装前会读取并记录 Package、Version、Architecture、
+`device` 相对 `devices/<device>/packages`，`refs` 相对顶层 `packages/`。旧的
+`common.wifi|vendor|debug` 选择器仍兼容，但新配置建议通过 `firmware` 和 `refs`
+表达。安装前会读取并记录 Package、Version、Architecture、
 分类和 SHA-256；架构必须是目标架构或 `all`，同名包不能重复选择。`install` 使用
 chroot 内的 APT 完成解包、依赖解析和配置；`unpack` 只执行 `dpkg --unpack`。
 `first-boot` 会复制到 `/packages/first-boot/<priority>/`，`select` 会复制到

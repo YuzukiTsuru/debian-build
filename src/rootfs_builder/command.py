@@ -2,16 +2,43 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shlex
 import subprocess
-import tempfile
+import sys
+import threading
+import time
+from collections import deque
 from pathlib import Path
-from typing import IO, Mapping, Sequence
+from typing import IO, BinaryIO, Mapping, Sequence
 
 from rootfs_builder.errors import CommandError
 
 
 LOG = logging.getLogger(__name__)
+_MMDEBSTRAP_TEMPDIR_RE = re.compile(r"^I: using (.+) as tempdir$")
+
+
+class TeeLog:
+    def __init__(self, log: IO[str], console: IO[str] | None = None) -> None:
+        self.log = log
+        self.console = console or sys.stderr
+
+    def write(self, value: str) -> int:
+        written = self.log.write(value)
+        self.log.flush()
+        if self.console is not None:
+            self.console.write(value)
+            self.console.flush()
+        return written
+
+    def flush(self) -> None:
+        self.log.flush()
+        if self.console is not None:
+            self.console.flush()
+
+    def __getattr__(self, name: str):
+        return getattr(self.log, name)
 
 
 def format_command(command: Sequence[str]) -> str:
@@ -35,32 +62,137 @@ def run(
     process_env = os.environ.copy()
     if env:
         process_env.update({str(key): str(value) for key, value in env.items()})
-    result = subprocess.run(
+    if not (capture or log):
+        result = subprocess.run(
+            [str(item) for item in command],
+            cwd=str(cwd) if cwd else None,
+            env=process_env,
+            text=True,
+            check=False,
+        )
+        if check and result.returncode:
+            raise CommandError(
+                f"command failed with exit code {result.returncode}: {rendered}"
+            )
+        return result
+    process = subprocess.Popen(
         [str(item) for item in command],
         cwd=str(cwd) if cwd else None,
         env=process_env,
         text=True,
         stdout=subprocess.PIPE if capture or log else None,
         stderr=subprocess.STDOUT if capture or log else None,
-        check=False,
     )
-    if result.stdout:
-        if log:
-            log.write(result.stdout)
-            if not result.stdout.endswith("\n"):
-                log.write("\n")
-            log.flush()
-        elif capture:
-            LOG.debug("output: %s", result.stdout.rstrip())
-    if check and result.returncode:
+    output: list[str] = []
+    tail: deque[str] = deque(maxlen=12)
+    last_chunk = ""
+    assert process.stdout is not None
+    with process.stdout:
+        for chunk in process.stdout:
+            last_chunk = chunk
+            if log:
+                log.write(chunk)
+                log.flush()
+            if capture:
+                output.append(chunk)
+            tail.extend(chunk.rstrip("\n").splitlines())
+    returncode = process.wait()
+    if log and last_chunk and not last_chunk.endswith("\n"):
+        log.write("\n")
+        log.flush()
+    stdout = "".join(output) if capture else None
+    if capture and stdout:
+        LOG.debug("output: %s", stdout.rstrip())
+    if check and returncode:
         detail = ""
-        if result.stdout:
-            tail = result.stdout.strip().splitlines()[-12:]
+        if tail:
             detail = "\n" + "\n".join(tail)
         raise CommandError(
-            f"command failed with exit code {result.returncode}: {rendered}{detail}"
+            f"command failed with exit code {returncode}: {rendered}{detail}"
         )
-    return result
+    return subprocess.CompletedProcess(
+        [str(item) for item in command],
+        returncode,
+        stdout=stdout,
+        stderr=None,
+    )
+
+
+def _drain_binary_stream(
+    stream: BinaryIO,
+    *,
+    log: IO[str] | None,
+    tail: deque[str],
+    lock: threading.Lock,
+    mmdebstrap_tailers: set[Path] | None = None,
+    stop_event: threading.Event | None = None,
+    tailer_threads: list[threading.Thread] | None = None,
+) -> None:
+    try:
+        for chunk in iter(stream.readline, b""):
+            text = chunk.decode(errors="replace")
+            with lock:
+                if log:
+                    log.write(text)
+                    log.flush()
+                tail.extend(text.rstrip("\n").splitlines())
+            if mmdebstrap_tailers is not None and stop_event is not None and tailer_threads is not None:
+                for line in text.splitlines():
+                    match = _MMDEBSTRAP_TEMPDIR_RE.match(line)
+                    if not match:
+                        continue
+                    path = Path(match.group(1)) / "var/log/dpkg.log"
+                    with lock:
+                        if path in mmdebstrap_tailers:
+                            continue
+                        mmdebstrap_tailers.add(path)
+                    thread = threading.Thread(
+                        target=_tail_text_file,
+                        kwargs={
+                            "path": path,
+                            "log": log,
+                            "tail": tail,
+                            "lock": lock,
+                            "stop_event": stop_event,
+                        },
+                        daemon=True,
+                    )
+                    thread.start()
+                    tailer_threads.append(thread)
+    finally:
+        stream.close()
+
+
+def _tail_text_file(
+    *,
+    path: Path,
+    log: IO[str] | None,
+    tail: deque[str],
+    lock: threading.Lock,
+    stop_event: threading.Event,
+) -> None:
+    offset = 0
+    while True:
+        if path.is_file():
+            with path.open("r", encoding="utf-8", errors="replace") as stream:
+                size = path.stat().st_size
+                if offset > size:
+                    offset = 0
+                stream.seek(offset)
+                while True:
+                    line = stream.readline()
+                    if not line:
+                        break
+                    with lock:
+                        if log:
+                            log.write(line)
+                            log.flush()
+                        tail.extend(line.rstrip("\n").splitlines())
+                offset = stream.tell()
+        if stop_event.is_set():
+            if not path.exists() or offset >= path.stat().st_size:
+                return
+        time.sleep(0.25)
 
 
 def run_pipeline(
@@ -70,6 +202,7 @@ def run_pipeline(
     *,
     env: Mapping[str, str] | None = None,
     log: IO[str] | None = None,
+    tail_mmdebstrap_dpkg_log: bool = False,
 ) -> None:
     producer_text = format_command(producer)
     consumer_text = format_command(consumer)
@@ -81,19 +214,16 @@ def run_pipeline(
     if env:
         process_env.update({str(key): str(value) for key, value in env.items()})
     output.parent.mkdir(parents=True, exist_ok=True)
-    # Do not pipe stderr without draining it: mmdebstrap can emit enough
-    # diagnostics to fill a pipe and deadlock the whole producer/consumer
-    # chain. A regular file gives both children an unbounded shared sink.
-    error_stream = log.buffer if log and hasattr(log, "buffer") else None
-    temporary_errors = None
-    if error_stream is None:
-        temporary_errors = tempfile.TemporaryFile()
-        error_stream = temporary_errors
+    error_tail: deque[str] = deque(maxlen=15)
+    error_lock = threading.Lock()
+    stop_event = threading.Event()
+    mmdebstrap_tailers: set[Path] | None = set() if tail_mmdebstrap_dpkg_log else None
+    tailer_threads: list[threading.Thread] = []
     with output.open("wb") as stream:
         first = subprocess.Popen(
             [str(item) for item in producer],
             stdout=subprocess.PIPE,
-            stderr=error_stream,
+            stderr=subprocess.PIPE,
             env=process_env,
         )
         assert first.stdout is not None
@@ -101,22 +231,41 @@ def run_pipeline(
             [str(item) for item in consumer],
             stdin=first.stdout,
             stdout=stream,
-            stderr=error_stream,
+            stderr=subprocess.PIPE,
             env=process_env,
         )
         first.stdout.close()
+        drainers = []
+        assert first.stderr is not None
+        assert second.stderr is not None
+        for error_pipe in (first.stderr, second.stderr):
+            drainer = threading.Thread(
+                target=_drain_binary_stream,
+                kwargs={
+                    "stream": error_pipe,
+                    "log": log,
+                    "tail": error_tail,
+                    "lock": error_lock,
+                    "mmdebstrap_tailers": mmdebstrap_tailers,
+                    "stop_event": stop_event,
+                    "tailer_threads": tailer_threads,
+                },
+                daemon=True,
+            )
+            drainer.start()
+            drainers.append(drainer)
         second.wait()
         first.wait()
-    error_text = ""
-    if temporary_errors is not None:
-        temporary_errors.seek(0)
-        error_text = temporary_errors.read().decode(errors="replace")
-        temporary_errors.close()
-    elif log:
+        for drainer in drainers:
+            drainer.join()
+        stop_event.set()
+        for tailer in tailer_threads:
+            tailer.join()
+    if log:
         log.flush()
     if first.returncode or second.returncode:
         output.unlink(missing_ok=True)
-        tail = "\n".join(error_text.strip().splitlines()[-15:])
+        tail = "\n".join(error_tail)
         raise CommandError(
             "pipeline failed "
             f"(producer={first.returncode}, consumer={second.returncode}): "

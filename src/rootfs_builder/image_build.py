@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rootfs_builder.archive import archive_format, validate_archive
-from rootfs_builder.command import run
+from rootfs_builder.command import TeeLog, run
 from rootfs_builder.config import BuildConfig
 from rootfs_builder.errors import BuilderError
 from rootfs_builder.host import require_host
@@ -89,9 +89,10 @@ def build_image(
         "-m", "rootfs_builder.worker", str(job),
     ]
     try:
-        with log_path.open("w", encoding="utf-8") as log:
+        with log_path.open("w", encoding="utf-8") as raw_log:
+            log = TeeLog(raw_log)
             log.write(f"rootfs-builder image source={rootfs_archive}\n")
-            run(command, log=log)
+            run(command, env={"ROOTFS_BUILDER_WORKER_STDIO_LOG": "1"}, log=log)
         if not temporary.is_file() or not report.is_file():
             raise BuilderError("image worker completed without producing its outputs")
         details = json.loads(report.read_text(encoding="utf-8"))["image"]

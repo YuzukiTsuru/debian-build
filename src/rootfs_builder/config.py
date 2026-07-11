@@ -704,10 +704,6 @@ def _parse_device(
         raise ConfigError(f"device overlays directory does not exist: {overlays}")
     if not packages_directory.is_dir():
         raise ConfigError(f"device packages directory does not exist: {packages_directory}")
-    for category in ("wifi", "vendor", "debug"):
-        category_path = common_packages_directory / category
-        if not category_path.is_dir():
-            raise ConfigError(f"common device package directory does not exist: {category_path}")
     return DeviceConfig(
         name=name,
         root=root,

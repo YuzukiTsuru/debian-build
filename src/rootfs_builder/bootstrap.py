@@ -10,7 +10,7 @@ from pathlib import Path
 
 from rootfs_builder.archive import compressor, validate_archive
 from rootfs_builder.cache import bootstrap_cache_key, cache_lock, restore, store
-from rootfs_builder.command import run_pipeline
+from rootfs_builder.command import TeeLog, run_pipeline
 from rootfs_builder.config import BuildConfig
 from rootfs_builder.errors import BuilderError
 from rootfs_builder.host import require_host
@@ -109,7 +109,8 @@ def bootstrap(
     cache_hit = False
     command = mmdebstrap_command(config)
     try:
-        with log_path.open("w", encoding="utf-8") as log:
+        with log_path.open("w", encoding="utf-8") as raw_log:
+            log = TeeLog(raw_log)
             log.write(f"rootfs-builder bootstrap target={config.distribution}:{config.suite}:{config.architecture}\n")
             if config.output.use_cache:
                 with cache_lock(config.output.cache_directory, cache_key):
@@ -127,6 +128,7 @@ def bootstrap(
                                 temporary,
                                 env=_build_environment(config),
                                 log=log,
+                                tail_mmdebstrap_dpkg_log=True,
                             )
                         validate_archive(temporary)
                         store(config, cache_key, temporary)
@@ -138,6 +140,7 @@ def bootstrap(
                         temporary,
                         env=_build_environment(config),
                         log=log,
+                        tail_mmdebstrap_dpkg_log=True,
                     )
         archive_details = validate_archive(temporary)
         if force:

@@ -8,7 +8,7 @@ import shutil
 import stat
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -514,7 +514,11 @@ def execute(job_path: Path) -> None:
     report_path = Path(job["report"])
     perf = PerfRecorder()
     report: dict[str, Any] = {"overlay_conflicts": [], "hooks": [], "firmware": []}
-    with Path(job["log"]).open("a", encoding="utf-8") as log:
+    if os.environ.get("ROOTFS_BUILDER_WORKER_STDIO_LOG") == "1":
+        log_context = nullcontext(sys.stdout)
+    else:
+        log_context = Path(job["log"]).open("a", encoding="utf-8")
+    with log_context as log:
         with perf.measure("archive_extract"):
             run(tar_extract_args(base, rootfs), log=log)
         if job.get("operation") == "image":

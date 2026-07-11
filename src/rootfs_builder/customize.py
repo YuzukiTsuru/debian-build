@@ -11,7 +11,7 @@ from pathlib import Path
 
 from rootfs_builder.archive import archive_format, validate_archive
 from rootfs_builder.bootstrap import BuildResult
-from rootfs_builder.command import run
+from rootfs_builder.command import TeeLog, run
 from rootfs_builder.config import BuildConfig
 from rootfs_builder.errors import BuilderError
 from rootfs_builder.hooks import hook_metadata
@@ -121,9 +121,10 @@ def customize(
         str(job_path),
     ]
     try:
-        with log_path.open("w", encoding="utf-8") as log:
+        with log_path.open("w", encoding="utf-8") as raw_log:
+            log = TeeLog(raw_log)
             log.write(f"rootfs-builder customize base={base}\n")
-            run(command, log=log)
+            run(command, env={"ROOTFS_BUILDER_WORKER_STDIO_LOG": "1"}, log=log)
         if not temporary.is_file() or not report_path.is_file():
             raise BuilderError("customization worker completed without producing its outputs")
         customized_archive_details = validate_archive(temporary)
