@@ -42,7 +42,7 @@ class DevicePackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             config_path = write_config(root)
-            wifi = root / "devices/common/packages/wifi/wifi-test_1.0_all.deb"
+            wifi = root / "packages/wifi/wifi-test_1.0_all.deb"
             private = root / "devices/test-device/packages/board-test_1.0_arm64.deb"
             build_deb(wifi, "wifi-test", "all")
             build_deb(private, "board-test", "arm64")

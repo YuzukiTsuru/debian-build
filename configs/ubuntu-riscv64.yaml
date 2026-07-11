@@ -44,10 +44,10 @@ hooks:
     PRODUCT_NAME: tina-demo
 
 output:
-  directory: ../dist
+  directory: ../out/dist
   prebuilt_directory: ../prebuilt
-  log_directory: ../logs
-  performance_directory: ../perf
+  log_directory: ../out/logs
+  performance_directory: ../out/perf
   format: tar.zst
   compression_level: 10
   work_directory: ../.work/rootfs-builder

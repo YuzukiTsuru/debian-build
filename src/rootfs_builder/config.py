@@ -163,6 +163,7 @@ class DeviceConfig:
     definition_path: Path
     definition_sha256: str
     overlays: Path
+    common_packages_directory: Path
     packages_directory: Path
     architectures: tuple[str, ...]
     distributions: tuple[str, ...]
@@ -239,12 +240,22 @@ class BuildConfig:
     def artifact_path(self, stage: str) -> Path:
         suffix = self.output.format
         directory = (
-            self.output.prebuilt_directory if stage == "base" else self.output.directory
+            self.prebuilt_target_directory()
+            if stage == "base"
+            else self.output.directory
         )
         device = "" if stage == "base" else f"-{self.device.name}"
         return directory / (
             f"{self.name}{device}-{self.distribution}-{self.suite}-"
             f"{self.architecture}-{stage}.{suffix}"
+        )
+
+    def prebuilt_target_directory(self) -> Path:
+        return (
+            self.output.prebuilt_directory
+            / self.distribution
+            / self.suite
+            / self.architecture
         )
 
     def image_path(self, stage: str = "custom") -> Path:
@@ -532,13 +543,14 @@ def _parse_device(
     if install_mode not in {"install", "unpack"}:
         raise ConfigError(f"device {name}.packages.install_mode must be install or unpack")
     overlays = device_directory / "overlays"
+    common_packages_directory = root.parent / "packages"
     packages_directory = device_directory / "packages"
     if not overlays.is_dir():
         raise ConfigError(f"device overlays directory does not exist: {overlays}")
     if not packages_directory.is_dir():
         raise ConfigError(f"device packages directory does not exist: {packages_directory}")
     for category in ("wifi", "vendor", "debug"):
-        category_path = root / "common" / "packages" / category
+        category_path = common_packages_directory / category
         if not category_path.is_dir():
             raise ConfigError(f"common device package directory does not exist: {category_path}")
     return DeviceConfig(
@@ -547,6 +559,7 @@ def _parse_device(
         definition_path=definition_path,
         definition_sha256=hashlib.sha256(definition_path.read_bytes()).hexdigest(),
         overlays=overlays,
+        common_packages_directory=common_packages_directory,
         packages_directory=packages_directory,
         architectures=architectures,
         distributions=distributions,
@@ -695,10 +708,10 @@ def _parse_output(value: Any, base: Path) -> OutputConfig:
         return _relative_or_absolute_path(item, base)
 
     return OutputConfig(
-        directory=path_field("directory", "../dist"),
+        directory=path_field("directory", "../out/dist"),
         prebuilt_directory=path_field("prebuilt_directory", "../prebuilt"),
-        log_directory=path_field("log_directory", "../logs"),
-        performance_directory=path_field("performance_directory", "../perf"),
+        log_directory=path_field("log_directory", "../out/logs"),
+        performance_directory=path_field("performance_directory", "../out/perf"),
         format=format_name,
         compression_level=level,
         work_directory=path_field("work_directory", "../.work/rootfs-builder"),

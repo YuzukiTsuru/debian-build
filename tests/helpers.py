@@ -14,9 +14,7 @@ def write_config(
     extra: str = "",
 ) -> Path:
     for category in ("wifi", "vendor", "debug"):
-        (directory / "devices/common/packages" / category).mkdir(
-            parents=True, exist_ok=True
-        )
+        (directory / "packages" / category).mkdir(parents=True, exist_ok=True)
     (directory / "devices/test-device/overlays").mkdir(parents=True, exist_ok=True)
     (directory / "devices/test-device/packages").mkdir(parents=True, exist_ok=True)
     (directory / "devices/test-device/device.yaml").write_text(
@@ -47,10 +45,10 @@ device:
   root: devices
   name: test-device
 output:
-  directory: dist
+  directory: out/dist
   prebuilt_directory: prebuilt
-  log_directory: logs
-  performance_directory: perf
+  log_directory: out/logs
+  performance_directory: out/perf
   work_directory: work
   cache_directory: cache
 {extra}

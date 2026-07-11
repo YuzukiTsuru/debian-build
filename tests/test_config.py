@@ -17,7 +17,14 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.suite, "trixie")
             self.assertEqual(config.architecture, "arm64")
             self.assertEqual(config.output.prebuilt_directory, root / "prebuilt")
-            self.assertEqual(config.output.log_directory, root / "logs")
+            self.assertEqual(config.output.directory, root / "out/dist")
+            self.assertEqual(config.output.log_directory, root / "out/logs")
+            self.assertEqual(config.output.performance_directory, root / "out/perf")
+            self.assertEqual(
+                config.artifact_path("base"),
+                root
+                / "prebuilt/debian/trixie/arm64/test-debian-trixie-arm64-base.tar.zst",
+            )
             self.assertEqual(config.effective_mirror, "https://deb.debian.org/debian")
 
     def test_rejects_distribution_suite_mismatch(self) -> None:

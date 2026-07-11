@@ -34,7 +34,7 @@ class DeviceInstallIntegrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             config = load_config(config_path)
-            output = root / "dist/device-install.tar.zst"
+            output = root / "out/dist/device-install.tar.zst"
             result = customize(
                 config,
                 base,

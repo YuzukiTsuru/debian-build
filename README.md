@@ -10,10 +10,10 @@ riscv64，构建过程本身不会调用 `sudo`。
 mmdebstrap bootstrap
         │
         ▼
-prebuilt/*.tar.zst ──► namespace + chroot + overlay + hooks
-                              │
-                              ├──► dist/*-custom.tar.zst
-                              └──► dist/*-custom.img (sparse ext4)
+prebuilt/<distribution>/<suite>/<arch>/*.tar.zst ──► namespace + chroot + overlay + hooks
+                                                        │
+                                                        ├──► out/dist/*-custom.tar.zst
+                                                        └──► out/dist/*-custom.img (sparse ext4)
 ```
 
 每个制品都会生成 SHA-256、JSON manifest、构建日志；压缩包还会生成软件包版本
@@ -80,11 +80,11 @@ make install
 默认输出：
 
 ```text
-prebuilt/tina-debian-trixie-arm64-base.tar.zst
-prebuilt/tina-debian-trixie-arm64-base.tar.zst.manifest.json
-prebuilt/tina-debian-trixie-arm64-base.tar.zst.sha256
-prebuilt/tina-debian-trixie-arm64-base.tar.zst.packages.txt
-prebuilt/tina-debian-trixie-arm64-base.tar.zst.config.yaml
+prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
+prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst.manifest.json
+prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst.sha256
+prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst.packages.txt
+prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst.config.yaml
 ```
 
 基于预编译包执行 chroot 定制：
@@ -92,7 +92,7 @@ prebuilt/tina-debian-trixie-arm64-base.tar.zst.config.yaml
 ```bash
 .venv/bin/rootfs-builder -v customize \
   -c configs/debian-arm64.yaml \
-  --base prebuilt/tina-debian-trixie-arm64-base.tar.zst
+  --base prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
 ```
 
 默认同时输出定制压缩包和 sparse ext4 镜像。可用 `--no-image` 仅生成压缩包，或用
@@ -103,8 +103,8 @@ prebuilt/tina-debian-trixie-arm64-base.tar.zst.config.yaml
 ```bash
 .venv/bin/rootfs-builder -v image \
   -c configs/debian-arm64.yaml \
-  --rootfs prebuilt/tina-debian-trixie-arm64-base.tar.zst \
-  -o dist/debian-base.img
+  --rootfs prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst \
+  -o out/dist/debian-base.img
 ```
 
 第三方可信压缩包没有本框架的 manifest/checksum 时，必须显式增加
@@ -114,11 +114,12 @@ prebuilt/tina-debian-trixie-arm64-base.tar.zst.config.yaml
 
 ```text
 configs/                  YAML 构建配置
-prebuilt/                 第一阶段的预编译 rootfs
-dist/                     定制压缩包和 ext4 镜像
-logs/                     可独立归档的完整构建日志
-perf/                     各构建/安装阶段的结构化耗时
-devices/common/packages/
+prebuilt/<dist>/<suite>/<arch>/
+                          第一阶段的预编译 rootfs
+out/dist/                 定制压缩包和 ext4 镜像
+out/logs/                 可独立归档的完整构建日志
+out/perf/                 各构建/安装阶段的结构化耗时
+packages/
   wifi/                   公共 Wi-Fi/固件包
   vendor/                 公共厂商私有包
   debug/                  公共调试包
@@ -208,9 +209,9 @@ device:
 
 output:
   prebuilt_directory: ../prebuilt
-  directory: ../dist
-  log_directory: ../logs
-  performance_directory: ../perf
+  directory: ../out/dist
+  log_directory: ../out/logs
+  performance_directory: ../out/perf
   format: tar.zst
   image:
     enabled: true
@@ -227,8 +228,8 @@ output:
 `mke2fs -d` 填充，因此未使用区域保留为空洞。验证稀疏效果：
 
 ```bash
-du -h dist/*.img
-du -h --apparent-size dist/*.img
+du -h out/dist/*.img
+du -h --apparent-size out/dist/*.img
 ```
 
 第一条是实际占用空间，第二条是镜像逻辑容量。
@@ -247,10 +248,10 @@ snapshot:
 
 ## 日志、perf、缓存和检查
 
-日志同时放在制品旁的 `*.build.log` 与 `logs/`。APT 代理凭据、密码哈希和 SSH key
+日志同时放在制品旁的 `*.build.log` 与 `out/logs/`。APT 代理凭据、密码哈希和 SSH key
 不会写入有效配置副本；实际 hook 内容以 SHA-256 记录。
 
-每个制品旁和 `perf/` 中都会生成 `*.perf.json`，记录 `mmdebstrap_install`、
+每个制品旁和 `out/perf/` 中都会生成 `*.perf.json`，记录 `mmdebstrap_install`、
 `apt_update`、`repository_package_install`、`device_deb_install`、overlay、各类 hook、
 归档和 ext4 镜像耗时。本地 `.deb` 保持一个 APT 事务以保证依赖正确，perf 事件中会
 列出该事务包含的每个包及其版本和分类。
@@ -261,8 +262,8 @@ Bootstrap 缓存键包含发行版、架构、suite、镜像、snapshot、keyrin
 检查压缩包：
 
 ```bash
-.venv/bin/rootfs-builder inspect prebuilt/tina-debian-trixie-arm64-base.tar.zst
-.venv/bin/rootfs-builder inspect --json prebuilt/tina-debian-trixie-arm64-base.tar.zst
+.venv/bin/rootfs-builder inspect prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
+.venv/bin/rootfs-builder inspect --json prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
 ```
 
 运行测试：
@@ -275,7 +276,7 @@ make test
 
 ```bash
 make test-integration \
-  ROOTFS=prebuilt/tina-debian-trixie-arm64-base.tar.zst
+  ROOTFS=prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
 ```
 
 ## 权限与限制

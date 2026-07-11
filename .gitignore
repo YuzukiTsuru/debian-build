@@ -1,11 +1,15 @@
+# Python artifacts
 __pycache__/
 *.py[cod]
-*.egg-info/
-.venv/
-.cache/
-.work/
-dist/
-prebuilt/
-logs/
-perf/
-build/
+/src/*.egg-info/
+
+# Local development tools
+/.venv/
+/.ruff_cache/
+
+# rootfs-builder generated state and artifacts
+/.cache/rootfs-builder/
+/.work/rootfs-builder/
+/out/
+/prebuilt/
+/build/

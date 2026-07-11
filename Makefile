@@ -6,7 +6,7 @@ CONFIG ?= configs/debian-arm64.yaml
 help:
 	@echo "make install                 Install the CLI in .venv"
 	@echo "make test                    Run the test suite"
-	@echo "make test-integration ROOTFS=prebuilt/...tar.zst"
+	@echo "make test-integration ROOTFS=prebuilt/debian/trixie/arm64/...tar.zst"
 	@echo "make validate CONFIG=...     Validate a configuration"
 	@echo "make doctor CONFIG=...       Check host capabilities"
 	@echo "make build-debian-arm64      Build the Debian example"
@@ -41,4 +41,4 @@ image:
 	PYTHONPATH=src $(PYTHON) -m rootfs_builder -v image -c $(CONFIG) --rootfs $(ROOTFS)
 
 clean:
-	rm -rf .work dist build
+	rm -rf .work out build

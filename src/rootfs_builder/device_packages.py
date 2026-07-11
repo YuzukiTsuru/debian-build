@@ -39,7 +39,7 @@ def _deb_field(path: Path, field: str) -> str:
 
 def resolve_device_packages(config: BuildConfig) -> list[dict[str, Any]]:
     selection = config.device.packages
-    common = config.device.root / "common" / "packages"
+    common = config.device.common_packages_directory
     candidates: list[tuple[str, Path]] = []
     for category in ("wifi", "vendor", "debug"):
         patterns = getattr(selection, category)
@@ -48,7 +48,7 @@ def resolve_device_packages(config: BuildConfig) -> list[dict[str, Any]]:
             for path in _selected_files(
                 common / category,
                 patterns,
-                f"devices/common/packages/{category}",
+                f"packages/{category}",
             )
         )
     candidates.extend(

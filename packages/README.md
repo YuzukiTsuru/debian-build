@@ -1,4 +1,4 @@
-# Common device packages
+# Shared device packages
 
 Place shared binary Debian packages in the category directories below. A package
 is only installed when a device's `device.yaml` selects its filename or a glob.
