@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/rootfs-builder/device-v1.json",
+  "title": "rootfs-builder device definition v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "architectures", "distributions", "packages"],
+  "properties": {
+    "version": {"const": 1},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"},
+    "architectures": {
+      "type": "array",
+      "items": {"enum": ["arm64", "riscv64"]},
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "distributions": {
+      "type": "array",
+      "items": {"enum": ["debian", "ubuntu"]},
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "packages": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["common", "device"],
+      "properties": {
+        "install_mode": {"enum": ["install", "unpack"]},
+        "common": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "wifi": {"$ref": "#/$defs/packageSelectors"},
+            "vendor": {"$ref": "#/$defs/packageSelectors"},
+            "debug": {"$ref": "#/$defs/packageSelectors"}
+          }
+        },
+        "device": {"$ref": "#/$defs/packageSelectors"}
+      }
+    }
+  },
+  "$defs": {
+    "packageSelectors": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[^/].*\\.deb$"},
+      "uniqueItems": true
+    }
+  }
+}

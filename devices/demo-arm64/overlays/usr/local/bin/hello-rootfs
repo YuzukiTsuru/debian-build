@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "hello from ${PRODUCT_NAME:-tina-demo}"

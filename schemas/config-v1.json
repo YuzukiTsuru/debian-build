@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/rootfs-builder/config-v1.json",
+  "title": "rootfs-builder configuration v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "distribution", "architecture", "device"],
+  "properties": {
+    "version": {"const": 1},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"},
+    "distribution": {"enum": ["debian", "ubuntu"]},
+    "suite": {"enum": ["trixie", "noble"]},
+    "architecture": {"enum": ["arm64", "riscv64"]},
+    "mirror": {"type": "string"},
+    "components": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "keyring": {"type": "string"},
+    "variant": {"type": "string"},
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timestamp"],
+      "properties": {
+        "timestamp": {"type": "string"},
+        "url": {"type": "string"},
+        "check_valid_until": {"type": "boolean"}
+      }
+    },
+    "apt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "retries": {"type": "integer", "minimum": 0},
+        "proxy": {"type": ["string", "null"]},
+        "keep_cache": {"type": "boolean"},
+        "extra_options": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "packages": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": {"type": "array", "items": {"type": "string"}},
+        "additional": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "system": {"type": "object"},
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "root": {"type": "string"},
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"}
+      }
+    },
+    "hooks": {"type": "object"},
+    "output": {
+      "type": "object",
+      "properties": {
+        "directory": {"type": "string"},
+        "prebuilt_directory": {"type": "string"},
+        "log_directory": {"type": "string"},
+        "performance_directory": {"type": "string"},
+        "format": {"enum": ["tar.zst", "tar.xz"]},
+        "image": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "size": {"type": ["string", "integer"]},
+            "minimum_size": {"type": ["string", "integer"]},
+            "free_space": {"type": ["string", "integer"]},
+            "label": {"type": "string"},
+            "block_size": {"enum": [1024, 2048, 4096]},
+            "reserved_percent": {"type": "integer", "minimum": 0, "maximum": 50}
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"distribution": {"const": "debian"}}},
+      "then": {"properties": {"suite": {"const": "trixie"}}}
+    },
+    {
+      "if": {"properties": {"distribution": {"const": "ubuntu"}}},
+      "then": {"properties": {"suite": {"const": "noble"}}}
+    }
+  ]
+}

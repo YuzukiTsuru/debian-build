@@ -1,0 +1,12 @@
+version: 1
+name: demo-arm64
+architectures: [arm64]
+distributions: [debian]
+
+packages:
+  install_mode: install
+  common:
+    wifi: []
+    vendor: []
+    debug: []
+  device: []

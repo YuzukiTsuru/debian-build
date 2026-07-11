@@ -1,0 +1,65 @@
+version: 1
+name: tina
+distribution: ubuntu
+suite: noble
+architecture: riscv64
+
+packages:
+  base:
+    - ca-certificates
+  additional: []
+
+apt:
+  retries: 3
+  keep_cache: false
+
+system:
+  hostname: demo-ubuntu
+  groups:
+    - name: app
+      gid: 1200
+  users:
+    - name: app
+      uid: 1200
+      primary_group: app
+      shell: /bin/sh
+      create_home: true
+      locked: true
+  services:
+    enable: []
+    disable: []
+
+device:
+  root: ../devices
+  name: demo-riscv64
+
+hooks:
+  pre_overlay:
+    - ../hooks/pre-overlay/10-prepare.sh
+  post_overlay:
+    - ../hooks/post-overlay/50-verify.sh
+  chroot:
+    - ../hooks/chroot/90-finish.sh
+  environment:
+    PRODUCT_NAME: tina-demo
+
+output:
+  directory: ../dist
+  prebuilt_directory: ../prebuilt
+  log_directory: ../logs
+  performance_directory: ../perf
+  format: tar.zst
+  compression_level: 10
+  work_directory: ../.work/rootfs-builder
+  cache_directory: ../.cache/rootfs-builder
+  use_cache: true
+  keep_workdir_on_failure: false
+  source_date_epoch: 1751328000
+  image:
+    enabled: true
+    size: auto
+    minimum_size: 512MiB
+    free_space: 256MiB
+    label: tina-rootfs
+    block_size: 4096
+    reserved_percent: 0

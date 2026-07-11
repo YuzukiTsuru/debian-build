@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from rootfs_builder.archive import archive_format, validate_archive
+from rootfs_builder.command import run
+from rootfs_builder.config import BuildConfig
+from rootfs_builder.errors import BuilderError
+from rootfs_builder.host import require_host
+from rootfs_builder.image import write_image_metadata
+from rootfs_builder.metadata import sidecar_path, verify_input_metadata
+from rootfs_builder.perf import write_performance
+from rootfs_builder.workspace import remove_workspace
+
+
+LOG = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ImageBuildResult:
+    image: Path
+    manifest: dict[str, object]
+
+
+def _default_image_path(config: BuildConfig, rootfs_archive: Path) -> Path:
+    name = rootfs_archive.name
+    for suffix in (".tar.zst", ".tar.xz"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return config.output.directory / f"{name}.img"
+
+
+def build_image(
+    config: BuildConfig,
+    rootfs_archive: Path,
+    *,
+    output: Path | None = None,
+    force: bool = False,
+    allow_unverified: bool = False,
+) -> ImageBuildResult:
+    started_at = time.monotonic()
+    rootfs_archive = rootfs_archive.expanduser().resolve()
+    archive_format(rootfs_archive)
+    validate_archive(rootfs_archive)
+    verify_input_metadata(
+        rootfs_archive, config, allow_unverified=allow_unverified
+    )
+    image = (output or _default_image_path(config, rootfs_archive)).expanduser().resolve()
+    if image.suffix != ".img":
+        raise BuilderError(f"image output must end with .img: {image}")
+    if image.exists() and not force:
+        raise BuilderError(f"output already exists (use --force to replace it): {image}")
+    require_host(config, stage="image")
+    image.parent.mkdir(parents=True, exist_ok=True)
+    config.output.work_directory.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="image-", dir=config.output.work_directory))
+    rootfs = work / "rootfs"
+    rootfs.mkdir()
+    temporary = work / f"result-{uuid.uuid4().hex}.img"
+    report = work / "worker-report.json"
+    log_path = work / "image.log"
+    job = work / "worker-job.json"
+    job.write_text(
+        json.dumps(
+            {
+                "operation": "image",
+                "config": str(config.source_path),
+                "base": str(rootfs_archive),
+                "rootfs": str(rootfs),
+                "image": str(temporary),
+                "report": str(report),
+                "log": str(log_path),
+            }
+        ),
+        encoding="utf-8",
+    )
+    command = [
+        "unshare", "--user", "--map-auto", "--map-root-user", "--mount",
+        "--fork", "--kill-child", "--propagation=private", sys.executable,
+        "-m", "rootfs_builder.worker", str(job),
+    ]
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            log.write(f"rootfs-builder image source={rootfs_archive}\n")
+            run(command, log=log)
+        if not temporary.is_file() or not report.is_file():
+            raise BuilderError("image worker completed without producing its outputs")
+        details = json.loads(report.read_text(encoding="utf-8"))["image"]
+        if force:
+            for kind in ("manifest.json", "sha256", "build.log", "perf.json"):
+                sidecar_path(image, kind).unlink(missing_ok=True)
+        os.replace(temporary, image)
+        try:
+            manifest = write_image_metadata(
+                image,
+                config,
+                source_archive=rootfs_archive,
+                image_details=details,
+                started_at=started_at,
+                log_path=log_path,
+            )
+        except Exception:
+            image.unlink(missing_ok=True)
+            raise
+        write_performance(
+            config,
+            image,
+            stage="image",
+            report=json.loads(report.read_text(encoding="utf-8")).get("performance", {}),
+        )
+        LOG.info("sparse ext4 image created: %s", image)
+        return ImageBuildResult(image=image, manifest=manifest)
+    except Exception:
+        if config.output.keep_workdir_on_failure:
+            LOG.error("image work directory retained: %s", work)
+        else:
+            remove_workspace(work)
+        raise
+    finally:
+        if work.exists() and not config.output.keep_workdir_on_failure:
+            remove_workspace(work)
