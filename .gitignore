@@ -11,5 +11,4 @@ __pycache__/
 /.cache/rootfs-builder/
 /.work/rootfs-builder/
 /out/
-/prebuilt/
 /build/
