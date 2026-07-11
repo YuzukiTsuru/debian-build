@@ -6,8 +6,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from rootfs_builder.command import run
-from rootfs_builder.errors import BuilderError
+from builder.core.command import run
+from builder.core.errors import BuilderError
 
 
 def hook_metadata(paths: Iterable[Path]) -> list[dict[str, object]]:

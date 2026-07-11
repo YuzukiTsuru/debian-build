@@ -9,10 +9,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from rootfs_builder import __version__
-from rootfs_builder.archive import extract_member, sha256_file
-from rootfs_builder.config import BuildConfig, dump_effective_config
-from rootfs_builder.errors import ArchiveError
+from builder import __version__
+from builder.artifacts.archive import extract_member, sha256_file
+from builder.core.config import BuildConfig, dump_effective_config
+from builder.core.errors import ArchiveError
 
 
 def sidecar_path(artifact: Path, kind: str) -> Path:

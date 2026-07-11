@@ -12,7 +12,7 @@ from collections import deque
 from pathlib import Path
 from typing import IO, BinaryIO, Mapping, Sequence
 
-from rootfs_builder.errors import CommandError
+from builder.core.errors import CommandError
 
 
 LOG = logging.getLogger(__name__)

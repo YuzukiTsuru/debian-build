@@ -9,9 +9,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from rootfs_builder import __version__
-from rootfs_builder.archive import sha256_file
-from rootfs_builder.config import BuildConfig
+from builder import __version__
+from builder.artifacts.archive import sha256_file
+from builder.core.config import BuildConfig
 
 
 def bootstrap_cache_key(config: BuildConfig) -> str:

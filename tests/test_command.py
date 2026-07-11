@@ -7,7 +7,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from rootfs_builder.command import run_pipeline
+from builder.core.command import run_pipeline
 
 
 class CommandTests(unittest.TestCase):

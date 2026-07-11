@@ -7,8 +7,8 @@ import stat
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
-from rootfs_builder.config import BuildConfig
-from rootfs_builder.errors import BuilderError
+from builder.core.config import BuildConfig
+from builder.core.errors import BuilderError
 
 
 def _lexical_link_is_safe(relative: PurePosixPath, target: str) -> bool:

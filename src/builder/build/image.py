@@ -10,15 +10,15 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from rootfs_builder.archive import archive_format, validate_archive
-from rootfs_builder.command import TeeLog, run
-from rootfs_builder.config import BuildConfig
-from rootfs_builder.errors import BuilderError
-from rootfs_builder.host import require_host
-from rootfs_builder.image import write_image_metadata
-from rootfs_builder.metadata import sidecar_path, verify_input_metadata
-from rootfs_builder.perf import write_performance
-from rootfs_builder.workspace import remove_workspace
+from builder.artifacts.archive import archive_format, validate_archive
+from builder.core.command import TeeLog, run
+from builder.core.config import BuildConfig
+from builder.core.errors import BuilderError
+from builder.runtime.host import require_host
+from builder.artifacts.filesystem_image import write_image_metadata
+from builder.artifacts.metadata import sidecar_path, verify_input_metadata
+from builder.artifacts.perf import write_performance
+from builder.core.workspace import remove_workspace
 
 
 LOG = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ def build_image(
     command = [
         "unshare", "--user", "--map-auto", "--map-root-user", "--mount",
         "--fork", "--kill-child", "--propagation=private", sys.executable,
-        "-m", "rootfs_builder.worker", str(job),
+        "-m", "builder.runtime.worker", str(job),
     ]
     try:
         with log_path.open("w", encoding="utf-8") as raw_log:

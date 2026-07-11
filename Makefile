@@ -26,19 +26,19 @@ test-integration:
 		$(PYTHON) -m unittest tests.test_device_install_integration -v
 
 validate:
-	PYTHONPATH=src $(PYTHON) -m rootfs_builder validate -c $(CONFIG)
+	PYTHONPATH=src $(PYTHON) -m builder validate -c $(CONFIG)
 
 doctor:
-	PYTHONPATH=src $(PYTHON) -m rootfs_builder doctor -c $(CONFIG)
+	PYTHONPATH=src $(PYTHON) -m builder doctor -c $(CONFIG)
 
 build-debian-arm64:
-	PYTHONPATH=src $(PYTHON) -m rootfs_builder -v build -c configs/debian-arm64.yaml
+	PYTHONPATH=src $(PYTHON) -m builder -v build -c configs/debian-arm64.yaml
 
 build-ubuntu-riscv64:
-	PYTHONPATH=src $(PYTHON) -m rootfs_builder -v build -c configs/ubuntu-riscv64.yaml
+	PYTHONPATH=src $(PYTHON) -m builder -v build -c configs/ubuntu-riscv64.yaml
 
 image:
-	PYTHONPATH=src $(PYTHON) -m rootfs_builder -v image -c $(CONFIG) --rootfs $(ROOTFS)
+	PYTHONPATH=src $(PYTHON) -m builder -v image -c $(CONFIG) --rootfs $(ROOTFS)
 
 clean:
 	rm -rf .work out build

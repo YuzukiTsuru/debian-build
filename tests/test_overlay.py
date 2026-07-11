@@ -5,11 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rootfs_builder.config import load_config
-from rootfs_builder.errors import BuilderError
-from rootfs_builder.firmware import apply_firmware
-from rootfs_builder.overlay import apply_layers, validate_layer
-from rootfs_builder.overlay import resolve_layers
+from builder.core.config import load_config
+from builder.core.errors import BuilderError
+from builder.inputs.firmware import apply_firmware
+from builder.inputs.overlay import apply_layers, validate_layer
+from builder.inputs.overlay import resolve_layers
 from tests.helpers import write_config
 
 

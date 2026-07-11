@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
-from rootfs_builder.config import BuildConfig
-from rootfs_builder.metadata import sidecar_path
+from builder.core.config import BuildConfig
+from builder.artifacts.metadata import sidecar_path
 
 
 class PerfRecorder:

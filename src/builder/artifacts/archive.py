@@ -8,8 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Iterator
 
-from rootfs_builder.command import run_pipeline
-from rootfs_builder.errors import ArchiveError, CommandError
+from builder.core.command import run_pipeline
+from builder.core.errors import ArchiveError, CommandError
 
 
 def archive_format(path: Path) -> str:

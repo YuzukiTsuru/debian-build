@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from rootfs_builder.config import BuildConfig
-from rootfs_builder.errors import BuilderError
+from builder.core.config import BuildConfig
+from builder.core.errors import BuilderError
 
 
 @dataclass(frozen=True)

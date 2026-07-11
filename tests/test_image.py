@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rootfs_builder.config import load_config
-from rootfs_builder.image import create_sparse_ext4
+from builder.core.config import load_config
+from builder.artifacts.filesystem_image import create_sparse_ext4
 from tests.helpers import write_config
 
 

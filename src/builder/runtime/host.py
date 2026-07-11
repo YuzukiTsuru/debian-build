@@ -7,9 +7,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
-from rootfs_builder.config import BuildConfig
-from rootfs_builder.defaults import ARCH_ALIASES
-from rootfs_builder.errors import HostCapabilityError
+from builder.core.config import BuildConfig
+from builder.core.defaults import ARCH_ALIASES
+from builder.core.errors import HostCapabilityError
 
 
 @dataclass(frozen=True)

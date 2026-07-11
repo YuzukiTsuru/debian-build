@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from rootfs_builder.bootstrap import BuildResult, bootstrap
-from rootfs_builder.config import BuildConfig
-from rootfs_builder.customize import customize
+from builder.build.bootstrap import BuildResult, bootstrap
+from builder.core.config import BuildConfig
+from builder.build.customize import customize
 
 
 @dataclass(frozen=True)

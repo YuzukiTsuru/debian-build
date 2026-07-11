@@ -12,8 +12,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
-from rootfs_builder.defaults import DISTRIBUTIONS, SUPPORTED_ARCHITECTURES
-from rootfs_builder.errors import ConfigError
+from builder.core.defaults import DISTRIBUTIONS, SUPPORTED_ARCHITECTURES
+from builder.core.errors import ConfigError
 
 
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]*[$]?$", re.ASCII)

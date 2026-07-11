@@ -6,20 +6,20 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from rootfs_builder import __version__
-from rootfs_builder.archive import sha256_file, validate_archive
-from rootfs_builder.bootstrap import bootstrap
-from rootfs_builder.builder import build
-from rootfs_builder.config import dump_effective_config, load_config
-from rootfs_builder.customize import customize
-from rootfs_builder.device_packages import resolve_device_packages
-from rootfs_builder.errors import BuilderError
-from rootfs_builder.firmware import firmware_plan
-from rootfs_builder.hooks import hook_metadata
-from rootfs_builder.host import doctor_summary, inspect_host
-from rootfs_builder.image_build import build_image
-from rootfs_builder.metadata import os_release, package_inventory, read_manifest
-from rootfs_builder.overlay import resolve_layers
+from builder import __version__
+from builder.artifacts.archive import sha256_file, validate_archive
+from builder.build.bootstrap import bootstrap
+from builder.build.pipeline import build
+from builder.core.config import dump_effective_config, load_config
+from builder.build.customize import customize
+from builder.inputs.device_packages import resolve_device_packages
+from builder.core.errors import BuilderError
+from builder.inputs.firmware import firmware_plan
+from builder.inputs.hooks import hook_metadata
+from builder.runtime.host import doctor_summary, inspect_host
+from builder.build.image import build_image
+from builder.artifacts.metadata import os_release, package_inventory, read_manifest
+from builder.inputs.overlay import resolve_layers
 
 
 LOG = logging.getLogger("rootfs-builder")

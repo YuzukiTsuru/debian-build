@@ -6,8 +6,8 @@ import time
 import unittest
 from pathlib import Path
 
-from rootfs_builder.config import load_config
-from rootfs_builder.perf import PerfRecorder, write_performance
+from builder.core.config import load_config
+from builder.artifacts.perf import PerfRecorder, write_performance
 from tests.helpers import write_config
 
 

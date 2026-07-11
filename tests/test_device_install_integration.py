@@ -6,10 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rootfs_builder.archive import extract_member
-from rootfs_builder.config import load_config
-from rootfs_builder.customize import customize
-from rootfs_builder.metadata import package_inventory
+from builder.artifacts.archive import extract_member
+from builder.core.config import load_config
+from builder.build.customize import customize
+from builder.artifacts.metadata import package_inventory
 from tests.helpers import write_config
 from tests.test_device_packages import build_deb
 

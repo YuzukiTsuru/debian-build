@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rootfs_builder.bootstrap import mmdebstrap_command
-from rootfs_builder.config import load_config
+from builder.build.bootstrap import mmdebstrap_command
+from builder.core.config import load_config
 from tests.helpers import write_config
 
 

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rootfs_builder.config import ConfigError, load_config, parse_size
+from builder.core.config import ConfigError, load_config, parse_size
 from tests.helpers import write_config
 
 

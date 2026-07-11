@@ -10,11 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from rootfs_builder import __version__
-from rootfs_builder.archive import sha256_file
-from rootfs_builder.command import run
-from rootfs_builder.config import BuildConfig
-from rootfs_builder.metadata import sidecar_path
+from builder import __version__
+from builder.artifacts.archive import sha256_file
+from builder.core.command import run
+from builder.core.config import BuildConfig
+from builder.artifacts.metadata import sidecar_path
 
 
 MIB = 1024**2

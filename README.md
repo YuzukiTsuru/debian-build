@@ -130,6 +130,18 @@ hooks/post-overlay/       overlay 后、宿主 namespace 内执行
 hooks/chroot/             目标 rootfs 的 chroot 内执行
 ```
 
+源码按构建阶段和职责分层：
+
+```text
+src/builder/
+  cli.py                  命令行入口
+  build/                  bootstrap/customize/image/build 编排
+  core/                   配置、命令执行、错误和工作目录工具
+  inputs/                 device packages、overlay、firmware、hooks
+  artifacts/              archive、cache、metadata、perf、ext4 image
+  runtime/                宿主能力检查和 chroot worker
+```
+
 每个构建配置选择一个设备：
 
 ```yaml

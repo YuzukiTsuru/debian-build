@@ -8,15 +8,15 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from rootfs_builder.archive import compressor, validate_archive
-from rootfs_builder.cache import bootstrap_cache_key, cache_lock, restore, store
-from rootfs_builder.command import TeeLog, run_pipeline
-from rootfs_builder.config import BuildConfig
-from rootfs_builder.errors import BuilderError
-from rootfs_builder.host import require_host
-from rootfs_builder.metadata import sidecar_path, write_metadata
-from rootfs_builder.perf import PerfRecorder, write_performance
-from rootfs_builder.workspace import remove_workspace
+from builder.artifacts.archive import compressor, validate_archive
+from builder.artifacts.cache import bootstrap_cache_key, cache_lock, restore, store
+from builder.core.command import TeeLog, run_pipeline
+from builder.core.config import BuildConfig
+from builder.core.errors import BuilderError
+from builder.runtime.host import require_host
+from builder.artifacts.metadata import sidecar_path, write_metadata
+from builder.artifacts.perf import PerfRecorder, write_performance
+from builder.core.workspace import remove_workspace
 
 
 LOG = logging.getLogger(__name__)

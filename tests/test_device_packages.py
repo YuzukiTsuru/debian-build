@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rootfs_builder.config import load_config
-from rootfs_builder.device_packages import resolve_device_packages
-from rootfs_builder.errors import BuilderError
-from rootfs_builder.perf import PerfRecorder
-from rootfs_builder.worker import stage_device_package_payloads
+from builder.core.config import load_config
+from builder.inputs.device_packages import resolve_device_packages
+from builder.core.errors import BuilderError
+from builder.artifacts.perf import PerfRecorder
+from builder.runtime.worker import stage_device_package_payloads
 from tests.helpers import write_config
 
 

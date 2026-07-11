@@ -12,7 +12,7 @@ license = {text = "MIT"}
 dependencies = ["PyYAML>=6.0"]
 
 [project.scripts]
-rootfs-builder = "rootfs_builder.cli:main"
+rootfs-builder = "builder.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

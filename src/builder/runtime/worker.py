@@ -12,19 +12,19 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterator
 
-from rootfs_builder.archive import (
+from builder.artifacts.archive import (
     create_archive,
     tar_extract_args,
 )
-from rootfs_builder.command import run
-from rootfs_builder.config import BuildConfig, UserConfig, load_config
-from rootfs_builder.device_packages import resolve_device_packages
-from rootfs_builder.errors import BuilderError
-from rootfs_builder.firmware import apply_firmware
-from rootfs_builder.hooks import host_hook_environment, run_host_hooks
-from rootfs_builder.image import create_sparse_ext4
-from rootfs_builder.overlay import apply_layers, resolve_layers
-from rootfs_builder.perf import PerfRecorder
+from builder.core.command import run
+from builder.core.config import BuildConfig, UserConfig, load_config
+from builder.inputs.device_packages import resolve_device_packages
+from builder.core.errors import BuilderError
+from builder.inputs.firmware import apply_firmware
+from builder.inputs.hooks import host_hook_environment, run_host_hooks
+from builder.artifacts.filesystem_image import create_sparse_ext4
+from builder.inputs.overlay import apply_layers, resolve_layers
+from builder.artifacts.perf import PerfRecorder
 
 
 LOG = logging.getLogger(__name__)

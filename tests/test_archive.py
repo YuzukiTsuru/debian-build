@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rootfs_builder.archive import ArchiveError, extract_member, validate_archive
-from rootfs_builder.metadata import os_release, package_inventory
+from builder.artifacts.archive import ArchiveError, extract_member, validate_archive
+from builder.artifacts.metadata import os_release, package_inventory
 from tests.helpers import make_rootfs_archive
 
 
