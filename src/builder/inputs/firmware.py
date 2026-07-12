@@ -75,10 +75,10 @@ def _digest_files(files: list[Path], root: Path) -> str:
 
 def firmware_plan(config: BuildConfig) -> list[dict[str, Any]]:
     firmware = config.device.firmware
-    if firmware.directory is None:
+    if firmware.path is None:
         return []
     selections = firmware.wifi or ("PACKAGE_AIC8800_SDIO_FIRMWARE",)
-    base = firmware.directory / "wifi-firmware"
+    base = firmware.path / "wifi-firmware"
     plan: list[dict[str, Any]] = []
     for selection in selections:
         sources = FIRMWARE_SELECTIONS.get(selection)

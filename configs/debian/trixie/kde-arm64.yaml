@@ -1,5 +1,5 @@
 version: 1
-name: tina
+name: tina-kde
 distribution: debian
 suite: trixie
 architecture: arm64
@@ -110,6 +110,8 @@ packages:
     - weston
     - xwayland
     - x11-apps
+    - task-kde-desktop
+    - sddm
   additional: []
 
 apt:
@@ -129,30 +131,27 @@ system:
       - sunxi-debug-tools.service
     disable: []
 
-device:
-  root: ../devices
-  name: demo-arm64
 
 hooks:
   pre_overlay:
-    - ../hooks/pre-overlay/10-prepare.sh
+    - ../../../hooks/pre-overlay/10-prepare.sh
   post_overlay:
-    - ../hooks/post-overlay/50-verify.sh
+    - ../../../hooks/post-overlay/50-verify.sh
   chroot:
-    - ../hooks/chroot/20-lichee-base.sh
-    - ../hooks/chroot/90-finish.sh
+    - ../../../hooks/chroot/20-lichee-base.sh
+    - ../../../hooks/chroot/90-finish.sh
   environment:
-    PRODUCT_NAME: tina-demo
+    PRODUCT_NAME: tina-kde
 
 output:
-  directory: ../out/dist
-  prebuilt_directory: ../prebuilt
-  log_directory: ../out/logs
-  performance_directory: ../out/perf
+  directory: ../../../out/dist
+  prebuilt_directory: ../../../prebuilt
+  log_directory: ../../../out/logs
+  performance_directory: ../../../out/perf
   format: tar.zst
   compression_level: 10
-  work_directory: ../.work/rootfs-builder
-  cache_directory: ../.cache/rootfs-builder
+  work_directory: ../../../.work/rootfs-builder
+  cache_directory: ../../../.cache/rootfs-builder
   use_cache: true
   keep_workdir_on_failure: false
   source_date_epoch: 1751328000
@@ -161,6 +160,6 @@ output:
     size: auto
     minimum_size: 512MiB
     free_space: 256MiB
-    label: tina-rootfs
+    label: tina-kde
     block_size: 4096
     reserved_percent: 0

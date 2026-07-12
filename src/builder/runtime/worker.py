@@ -25,9 +25,16 @@ from builder.inputs.hooks import host_hook_environment, run_host_hooks
 from builder.artifacts.filesystem_image import create_sparse_ext4
 from builder.inputs.overlay import apply_layers, resolve_layers
 from builder.artifacts.perf import PerfRecorder
+from builder.utils.log import write_log_kv, write_log_section
 
 
 LOG = logging.getLogger(__name__)
+
+
+def log_stage(log, title: str, **values) -> None:
+    write_log_section(log, title)
+    for key, value in values.items():
+        write_log_kv(log, key, value)
 
 
 class Mounts:
@@ -187,12 +194,20 @@ def configure_packages(
     log,
 ) -> None:
     packages = list(config.packages.additional)
+    log_stage(
+        log,
+        "package configuration",
+        repository_packages=packages,
+        device_packages=len(device_packages),
+    )
     apt_updated = False
     if packages:
+        log_stage(log, "apt update", reason="repository package install")
         with perf.measure("apt_update"):
             chroot_run(rootfs, ["apt-get", "update"], config=config, log=log)
         apt_updated = True
     if packages:
+        log_stage(log, "repository package install", packages=packages)
         with perf.measure(
             "repository_package_install", {"packages": packages}
         ):
@@ -212,12 +227,17 @@ def configure_packages(
         for item in device_packages
         if item.get("install_action") in {"install", "unpack"}
     ]
-    stage_device_package_payloads(rootfs, staged_packages, perf)
+    stage_device_package_payloads(rootfs, staged_packages, perf, log)
     for mode in ("install", "unpack"):
         mode_packages = [
             item for item in install_packages if item.get("install_action") == mode
         ]
         if mode_packages:
+            log_stage(
+                log,
+                f"device package {mode}",
+                packages=[item["package"] for item in mode_packages],
+            )
             install_device_packages(
                 rootfs,
                 config,
@@ -228,6 +248,7 @@ def configure_packages(
                 apt_updated=apt_updated,
             )
     if config.system.locale:
+        log_stage(log, "locale generation", locale=config.system.locale)
         locale_gen = rootfs / "usr/sbin/locale-gen"
         if not locale_gen.exists():
             raise BuilderError(
@@ -268,6 +289,13 @@ def install_device_packages(
     directory.mkdir(parents=True, exist_ok=True)
     targets: list[str] = []
     try:
+        log_stage(
+            log,
+            "device deb transaction",
+            mode=install_mode,
+            packages=[item["package"] for item in packages],
+            staging_directory=directory,
+        )
         for index, package in enumerate(packages, 1):
             source = Path(package["path"])
             filename = f"{index:04d}-{source.name}"
@@ -285,6 +313,7 @@ def install_device_packages(
             ],
         }
         if install_mode == "install" and not apt_updated:
+            log_stage(log, "device deb dependency probe", packages=targets)
             with perf.measure("device_deb_dependency_probe"):
                 probe = chroot_run(
                     rootfs,
@@ -298,6 +327,7 @@ def install_device_packages(
                     capture=True,
                 )
             if probe.returncode:
+                log_stage(log, "apt update", reason="device deb dependencies")
                 with perf.measure("apt_update"):
                     chroot_run(
                         rootfs, ["apt-get", "update"], config=config, log=log
@@ -318,9 +348,16 @@ def stage_device_package_payloads(
     rootfs: Path,
     packages: list[dict[str, Any]],
     perf: PerfRecorder,
+    log=None,
 ) -> None:
     if not packages:
         return
+    if log is not None:
+        log_stage(
+            log,
+            "device package staging",
+            packages=[item["package"] for item in packages],
+        )
     details = {
         "packages": [
             {
@@ -368,6 +405,12 @@ def _exists_in_chroot(rootfs: Path, database: str, name: str, config: BuildConfi
 
 
 def configure_accounts(rootfs: Path, config: BuildConfig, log) -> None:
+    log_stage(
+        log,
+        "account configuration",
+        groups=[group.name for group in config.system.groups],
+        users=[user.name for user in config.system.users],
+    )
     for group in config.system.groups:
         if _exists_in_chroot(rootfs, "group", group.name, config, log):
             continue
@@ -441,6 +484,7 @@ def run_chroot_hooks(rootfs: Path, config: BuildConfig, log) -> list[dict[str, A
     directory.mkdir(parents=True, exist_ok=True)
     try:
         for index, source in enumerate(config.hooks.chroot, 1):
+            log_stage(log, "chroot hook", index=index, path=source)
             name = f"{index:03d}-{source.name}"
             destination = directory / name
             shutil.copyfile(source, destination)
@@ -469,6 +513,12 @@ def configure_services(rootfs: Path, config: BuildConfig, log) -> None:
     services = config.system.services
     if not services.enable and not services.disable:
         return
+    log_stage(
+        log,
+        "service configuration",
+        enable=services.enable,
+        disable=services.disable,
+    )
     if not (rootfs / "bin/systemctl").exists() and not (rootfs / "usr/bin/systemctl").exists():
         raise BuilderError("service configuration requires systemctl in the rootfs")
     for unit in services.disable:
@@ -478,6 +528,7 @@ def configure_services(rootfs: Path, config: BuildConfig, log) -> None:
 
 
 def clean_rootfs(rootfs: Path, config: BuildConfig, log) -> None:
+    log_stage(log, "rootfs cleanup", keep_apt_cache=config.apt.keep_cache)
     if not config.apt.keep_cache:
         if (rootfs / "usr/bin/apt-get").exists():
             chroot_run(
@@ -508,7 +559,11 @@ def clean_rootfs(rootfs: Path, config: BuildConfig, log) -> None:
 
 def execute(job_path: Path) -> None:
     job = json.loads(job_path.read_text(encoding="utf-8"))
-    config = load_config(job["config"])
+    config = load_config(
+        job["config"],
+        rootfs_distribution=job.get("rootfs_distribution"),
+        rootfs_profile=job.get("rootfs_profile"),
+    )
     base = Path(job["base"])
     rootfs = Path(job["rootfs"])
     report_path = Path(job["report"])
@@ -519,9 +574,22 @@ def execute(job_path: Path) -> None:
     else:
         log_context = Path(job["log"]).open("a", encoding="utf-8")
     with log_context as log:
+        log_stage(
+            log,
+            "worker job",
+            operation=job.get("operation", "customize"),
+            config=config.source_path,
+            base=base,
+            rootfs=rootfs,
+            output=job.get("output"),
+            image=job.get("image"),
+            report=report_path,
+        )
+        log_stage(log, "archive extract", base=base, rootfs=rootfs)
         with perf.measure("archive_extract"):
             run(tar_extract_args(base, rootfs), log=log)
         if job.get("operation") == "image":
+            log_stage(log, "ext4 image", output=job["image"])
             with perf.measure("ext4_image"):
                 report["image"] = create_sparse_ext4(
                     rootfs, Path(job["image"]), config, log=log
@@ -535,6 +603,13 @@ def execute(job_path: Path) -> None:
         layers = resolve_layers(config)
         output = Path(job["output"])
         device_packages = resolve_device_packages(config)
+        log_stage(
+            log,
+            "resolved inputs",
+            overlay_layers=[layer["name"] for layer in layers],
+            device_packages=[item["package"] for item in device_packages],
+            firmware_wifi=config.device.firmware.wifi,
+        )
         report["device"] = config.device.name
         report["device_packages"] = device_packages
         environment = host_hook_environment(
@@ -546,12 +621,18 @@ def execute(job_path: Path) -> None:
         )
         mounts = Mounts(rootfs, log)
         try:
+            log_stage(log, "mount setup", rootfs=rootfs)
             mounts.setup()
             with temporary_resolver(rootfs):
                 # This is the definitive cross-architecture check: execute a
                 # target binary through the host's binfmt handler.
                 chroot_run(rootfs, ["/bin/true"], config=config, log=log)
                 with perf.measure("pre_overlay_hooks"):
+                    log_stage(
+                        log,
+                        "pre-overlay hooks",
+                        hooks=[str(path) for path in config.hooks.pre_overlay],
+                    )
                     report["hooks"].extend(
                         run_host_hooks(
                             config.hooks.pre_overlay,
@@ -563,10 +644,26 @@ def execute(job_path: Path) -> None:
                         )
                     )
                 with perf.measure("device_overlay"):
+                    log_stage(
+                        log,
+                        "device overlay",
+                        layers=[f"{layer['name']}:{layer['entries']}" for layer in layers],
+                    )
                     report["overlay_conflicts"] = apply_layers(rootfs, layers)
                 with perf.measure("firmware"):
+                    log_stage(
+                        log,
+                        "firmware",
+                        path=config.device.firmware.path,
+                        wifi=config.device.firmware.wifi,
+                    )
                     report["firmware"] = apply_firmware(rootfs, config)
                 with perf.measure("post_overlay_hooks"):
+                    log_stage(
+                        log,
+                        "post-overlay hooks",
+                        hooks=[str(path) for path in config.hooks.post_overlay],
+                    )
                     report["hooks"].extend(
                         run_host_hooks(
                             config.hooks.post_overlay,
@@ -578,6 +675,13 @@ def execute(job_path: Path) -> None:
                         )
                     )
                 with perf.measure("system_file_configuration"):
+                    log_stage(
+                        log,
+                        "system file configuration",
+                        hostname=config.system.hostname,
+                        timezone=config.system.timezone,
+                        locale=config.system.locale,
+                    )
                     configure_static_files(rootfs, config)
                 configure_packages(rootfs, config, device_packages, perf, log)
                 with perf.measure("account_configuration"):
@@ -589,8 +693,16 @@ def execute(job_path: Path) -> None:
                 with perf.measure("rootfs_cleanup"):
                     clean_rootfs(rootfs, config, log)
         finally:
+            log_stage(log, "mount cleanup", rootfs=rootfs)
             mounts.cleanup()
         with perf.measure("archive_pack"):
+            log_stage(
+                log,
+                "archive pack",
+                output=output,
+                format=config.output.format,
+                compression_level=config.output.compression_level,
+            )
             create_archive(
                 rootfs,
                 output,
@@ -600,6 +712,7 @@ def execute(job_path: Path) -> None:
                 log=log,
             )
         if job.get("image"):
+            log_stage(log, "ext4 image", output=job["image"])
             with perf.measure("ext4_image"):
                 report["image"] = create_sparse_ext4(
                     rootfs, Path(job["image"]), config, log=log

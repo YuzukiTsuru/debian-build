@@ -1,17 +1,32 @@
 version: 1
 name: demo-arm64
 architectures: [arm64]
-distributions: [debian]
+
+rootfs:
+  debian:
+    default: base
+    profiles:
+      base: configs/debian/trixie/base-arm64.yaml
+      xfce: configs/debian/trixie/xfce-arm64.yaml
+      gnome3: configs/debian/trixie/gnome3-arm64.yaml
+      kde: configs/debian/trixie/kde-arm64.yaml
+  ubuntu:
+    default: base
+    profiles:
+      base: configs/ubuntu/noble/base-arm64.yaml
+      xfce: configs/ubuntu/noble/xfce-arm64.yaml
+      gnome3: configs/ubuntu/noble/gnome3-arm64.yaml
+      kde: configs/ubuntu/noble/kde-arm64.yaml
 
 overlays:
   layers:
-    - path: ../../overlays/lichee/base
+    - path: overlays/lichee/base
       name: lichee-base
-    - path: ../../overlays/lichee/debug
+    - path: overlays/lichee/debug
       name: lichee-debug
 
 firmware:
-  directory: ../../overlays/lichee/firmware
+  path: overlays/lichee/firmware
   wifi: [PACKAGE_AIC8800_SDIO_FIRMWARE]
 
 packages:

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import IO, BinaryIO, Mapping, Sequence
 
 from builder.core.errors import CommandError
+from builder.utils.log import format_log_command
 
 
 LOG = logging.getLogger(__name__)
@@ -54,10 +55,10 @@ def run(
     check: bool = True,
     capture: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    rendered = format_command(command)
-    LOG.debug("running: %s", rendered)
+    log_rendered = format_log_command(command)
+    LOG.debug("running: %s", log_rendered)
     if log:
-        log.write(f"$ {rendered}\n")
+        log.write(f"$ {log_rendered}\n")
         log.flush()
     process_env = os.environ.copy()
     if env:
@@ -72,7 +73,7 @@ def run(
         )
         if check and result.returncode:
             raise CommandError(
-                f"command failed with exit code {result.returncode}: {rendered}"
+                f"command failed with exit code {result.returncode}: {log_rendered}"
             )
         return result
     process = subprocess.Popen(
@@ -108,7 +109,7 @@ def run(
         if tail:
             detail = "\n" + "\n".join(tail)
         raise CommandError(
-            f"command failed with exit code {returncode}: {rendered}{detail}"
+            f"command failed with exit code {returncode}: {log_rendered}{detail}"
         )
     return subprocess.CompletedProcess(
         [str(item) for item in command],
@@ -204,11 +205,13 @@ def run_pipeline(
     log: IO[str] | None = None,
     tail_mmdebstrap_dpkg_log: bool = False,
 ) -> None:
-    producer_text = format_command(producer)
-    consumer_text = format_command(consumer)
-    LOG.debug("running pipeline: %s | %s", producer_text, consumer_text)
+    log_producer_text = format_log_command(producer)
+    log_consumer_text = format_log_command(consumer)
+    LOG.debug("running pipeline: %s | %s", log_producer_text, log_consumer_text)
     if log:
-        log.write(f"$ {producer_text} | {consumer_text} > {shlex.quote(str(output))}\n")
+        log.write(
+            f"$ {log_producer_text} | {log_consumer_text} > {shlex.quote(str(output))}\n"
+        )
         log.flush()
     process_env = os.environ.copy()
     if env:

@@ -16,29 +16,30 @@ def write_config(
     (directory / "packages").mkdir(parents=True, exist_ok=True)
     (directory / "devices/test-device/overlays").mkdir(parents=True, exist_ok=True)
     (directory / "devices/test-device/packages").mkdir(parents=True, exist_ok=True)
+    rootfs_path = directory / "rootfs.yaml"
     (directory / "devices/test-device/device.yaml").write_text(
         f"""\
 version: 1
 name: test-device
 architectures: [{architecture}]
-distributions: [{distribution}]
+rootfs:
+  {distribution}:
+    default: base
+    profiles:
+      base: rootfs.yaml
 packages:
   install_mode: install
   device: []
 """,
         encoding="utf-8",
     )
-    path = directory / "config.yaml"
-    path.write_text(
+    rootfs_path.write_text(
         f"""\
 version: 1
 name: test
 distribution: {distribution}
 suite: {suite}
 architecture: {architecture}
-device:
-  root: devices
-  name: test-device
 output:
   directory: out/dist
   prebuilt_directory: prebuilt
@@ -50,7 +51,7 @@ output:
 """,
         encoding="utf-8",
     )
-    return path
+    return directory / "devices/test-device/device.yaml"
 
 
 def make_rootfs_archive(path: Path) -> None:

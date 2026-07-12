@@ -21,6 +21,7 @@ from builder.artifacts.metadata import sidecar_path, verify_input_metadata, writ
 from builder.inputs.overlay import resolve_layers
 from builder.artifacts.perf import write_performance
 from builder.core.workspace import remove_workspace
+from builder.utils.log import write_build_context
 
 
 LOG = logging.getLogger(__name__)
@@ -95,7 +96,9 @@ def customize(
     log_path = work / "customize.log"
     job = {
         "operation": "customize",
-        "config": str(config.source_path),
+        "config": str(config.entry_path or config.source_path),
+        "rootfs_distribution": config.rootfs_distribution,
+        "rootfs_profile": config.rootfs_profile,
         "base": str(base),
         "rootfs": str(rootfs),
         "output": str(temporary),
@@ -124,6 +127,28 @@ def customize(
         with log_path.open("w", encoding="utf-8") as raw_log:
             log = TeeLog(raw_log)
             log.write(f"rootfs-builder customize base={base}\n")
+            write_build_context(
+                log,
+                "customize",
+                config,
+                values={
+                    "base": base,
+                    "artifact": artifact,
+                    "image": image_artifact,
+                    "work_directory": work,
+                    "rootfs": rootfs,
+                    "job": job_path,
+                    "report": report_path,
+                    "log_path": log_path,
+                    "overlay_layers": [layer["name"] for layer in layers],
+                    "pre_overlay_hooks": [item["path"] for item in hooks["pre_overlay"]],
+                    "post_overlay_hooks": [item["path"] for item in hooks["post_overlay"]],
+                    "chroot_hooks": [item["path"] for item in hooks["chroot"]],
+                    "create_image": image_enabled,
+                    "allow_unverified_base": allow_unverified_base,
+                },
+                command=command,
+            )
             run(command, env={"ROOTFS_BUILDER_WORKER_STDIO_LOG": "1"}, log=log)
         if not temporary.is_file() or not report_path.is_file():
             raise BuilderError("customization worker completed without producing its outputs")

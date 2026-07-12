@@ -7,7 +7,7 @@ name = "rootfs-builder"
 version = "0.1.0"
 description = "Rootless, auditable Debian and Ubuntu rootfs builder"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.8"
 license = {text = "MIT"}
 dependencies = ["PyYAML>=6.0"]
 

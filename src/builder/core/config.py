@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import uuid as uuid_module
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
@@ -151,9 +151,6 @@ class SystemConfig:
 
 @dataclass(frozen=True)
 class DevicePackagesConfig:
-    wifi: tuple[str, ...] = ()
-    vendor: tuple[str, ...] = ()
-    debug: tuple[str, ...] = ()
     device: tuple[str, ...] = ()
     refs: tuple["DevicePackageRefConfig", ...] = ()
     install_mode: str = "install"
@@ -176,7 +173,7 @@ class OverlayLayerConfig:
 
 @dataclass(frozen=True)
 class FirmwareConfig:
-    directory: Path | None = None
+    path: Path | None = None
     wifi: tuple[str, ...] = ()
 
 
@@ -192,7 +189,6 @@ class DeviceConfig:
     common_packages_directory: Path
     packages_directory: Path
     architectures: tuple[str, ...]
-    distributions: tuple[str, ...]
     packages: DevicePackagesConfig
 
 
@@ -251,6 +247,9 @@ class BuildConfig:
     device: DeviceConfig
     hooks: HooksConfig
     output: OutputConfig
+    entry_path: Path | None = None
+    rootfs_distribution: str | None = None
+    rootfs_profile: str | None = None
 
     @property
     def effective_mirror(self) -> str:
@@ -518,14 +517,29 @@ def _safe_relative_path(value: str, where: str) -> str:
     return path.as_posix()
 
 
-def _parse_overlay_layers(value: Any, device_directory: Path, name: str) -> tuple[OverlayLayerConfig, ...]:
+def _device_input_path(value: str, input_root: Path, device_directory: Path) -> Path:
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return path.resolve()
+    candidate = (input_root / path).resolve()
+    if candidate.exists():
+        return candidate
+    return (device_directory / path).resolve()
+
+
+def _parse_overlay_layers(
+    value: Any,
+    input_root: Path,
+    device_directory: Path,
+    name: str,
+) -> tuple[OverlayLayerConfig, ...]:
     data = _mapping(value, f"device {name}.overlays")
     _unknown(data, {"layers"}, f"device {name}.overlays")
     layers: list[OverlayLayerConfig] = []
     for index, item in enumerate(_list(data.get("layers"), f"device {name}.overlays.layers")):
         where = f"device {name}.overlays.layers[{index}]"
         if isinstance(item, str):
-            path = _relative_or_absolute_path(item, device_directory)
+            path = _device_input_path(item, input_root, device_directory)
             layer_name = path.name or f"layer-{index + 1}"
             exclude: tuple[str, ...] = ()
         else:
@@ -534,7 +548,7 @@ def _parse_overlay_layers(value: Any, device_directory: Path, name: str) -> tupl
             path_value = layer_data.get("path")
             if not isinstance(path_value, str) or not path_value:
                 raise ConfigError(f"{where}.path must be a path")
-            path = _relative_or_absolute_path(path_value, device_directory)
+            path = _device_input_path(path_value, input_root, device_directory)
             layer_name_value = layer_data.get("name", path.name or f"layer-{index + 1}")
             if not isinstance(layer_name_value, str) or not layer_name_value.strip():
                 raise ConfigError(f"{where}.name must be a non-empty string")
@@ -551,26 +565,31 @@ def _parse_overlay_layers(value: Any, device_directory: Path, name: str) -> tupl
     return tuple(layers)
 
 
-def _parse_firmware(value: Any, device_directory: Path, name: str) -> FirmwareConfig:
+def _parse_firmware(
+    value: Any,
+    input_root: Path,
+    device_directory: Path,
+    name: str,
+) -> FirmwareConfig:
     data = _mapping(value, f"device {name}.firmware")
-    _unknown(data, {"directory", "wifi"}, f"device {name}.firmware")
-    directory_value = data.get("directory")
-    directory: Path | None = None
-    if directory_value is not None:
-        if not isinstance(directory_value, str) or not directory_value:
-            raise ConfigError(f"device {name}.firmware.directory must be a path")
-        directory = _relative_or_absolute_path(directory_value, device_directory)
-        if not directory.is_dir():
-            raise ConfigError(f"firmware overlay directory does not exist: {directory}")
-        if not (directory / "wifi-firmware").is_dir():
-            raise ConfigError(f"firmware overlay is missing wifi-firmware: {directory}")
+    _unknown(data, {"path", "wifi"}, f"device {name}.firmware")
+    path_value = data.get("path")
+    firmware_path: Path | None = None
+    if path_value is not None:
+        if not isinstance(path_value, str) or not path_value:
+            raise ConfigError(f"device {name}.firmware.path must be a path")
+        firmware_path = _device_input_path(path_value, input_root, device_directory)
+        if not firmware_path.is_dir():
+            raise ConfigError(f"firmware overlay directory does not exist: {firmware_path}")
+        if not (firmware_path / "wifi-firmware").is_dir():
+            raise ConfigError(f"firmware overlay is missing wifi-firmware: {firmware_path}")
     wifi = tuple(dict.fromkeys(_str_list(data.get("wifi"), f"device {name}.firmware.wifi")))
     for item in wifi:
         if not _FIRMWARE_RE.fullmatch(item):
             raise ConfigError(f"invalid firmware selector: {item!r}")
-    if wifi and directory is None:
-        raise ConfigError(f"device {name}.firmware.directory is required when wifi is set")
-    return FirmwareConfig(directory=directory, wifi=wifi)
+    if wifi and firmware_path is None:
+        raise ConfigError(f"device {name}.firmware.path is required when wifi is set")
+    return FirmwareConfig(path=firmware_path, wifi=wifi)
 
 
 def _parse_package_install_action(value: Any, where: str, default: str) -> str:
@@ -658,8 +677,8 @@ def _parse_device(
     _unknown(
         definition,
         {
-            "version", "name", "architectures", "distributions", "overlays",
-            "firmware", "packages",
+            "version", "name", "architectures", "overlays", "firmware",
+            "packages", "rootfs",
         },
         f"device {name}",
     )
@@ -672,32 +691,28 @@ def _parse_device(
     architectures = tuple(
         _str_list(definition.get("architectures"), f"device {name}.architectures")
     )
-    distributions = tuple(
-        _str_list(definition.get("distributions"), f"device {name}.distributions")
-    )
     if not architectures or any(item not in SUPPORTED_ARCHITECTURES for item in architectures):
         raise ConfigError(f"device {name}.architectures must list supported target architectures")
-    if not distributions or any(item not in DISTRIBUTIONS for item in distributions):
-        raise ConfigError(f"device {name}.distributions must list debian and/or ubuntu")
     if architecture not in architectures:
         raise ConfigError(f"device {name} does not support architecture {architecture}")
-    if distribution not in distributions:
-        raise ConfigError(f"device {name} does not support distribution {distribution}")
     package_data = _mapping(definition.get("packages"), f"device {name}.packages")
     _unknown(
         package_data,
-        {"common", "device", "install_mode", "refs"},
+        {"device", "install_mode", "refs"},
         f"device {name}.packages",
     )
-    common = _mapping(package_data.get("common"), f"device {name}.packages.common")
-    _unknown(common, {"wifi", "vendor", "debug"}, f"device {name}.packages.common")
     install_mode = package_data.get("install_mode", "install")
     if install_mode not in {"install", "unpack"}:
         raise ConfigError(f"device {name}.packages.install_mode must be install or unpack")
     refs = _parse_package_refs(package_data.get("refs"), name, install_mode)
     overlays = device_directory / "overlays"
-    extra_layers = _parse_overlay_layers(definition.get("overlays"), device_directory, name)
-    firmware = _parse_firmware(definition.get("firmware"), device_directory, name)
+    input_root = root.parent
+    extra_layers = _parse_overlay_layers(
+        definition.get("overlays"), input_root, device_directory, name
+    )
+    firmware = _parse_firmware(
+        definition.get("firmware"), input_root, device_directory, name
+    )
     common_packages_directory = root.parent / "packages"
     packages_directory = device_directory / "packages"
     if not overlays.is_dir():
@@ -716,11 +731,11 @@ def _parse_device(
                 (
                     OverlayLayerConfig(
                         name="firmware",
-                        path=firmware.directory,
+                        path=firmware.path,
                         exclude=("firmware.sh", "wifi-firmware"),
                     ),
                 )
-                if firmware.directory is not None
+                if firmware.path is not None
                 else ()
             ),
             OverlayLayerConfig(name=f"device:{name}", path=overlays),
@@ -729,11 +744,7 @@ def _parse_device(
         common_packages_directory=common_packages_directory,
         packages_directory=packages_directory,
         architectures=architectures,
-        distributions=distributions,
         packages=DevicePackagesConfig(
-            wifi=_package_patterns(common.get("wifi"), f"device {name}.packages.common.wifi"),
-            vendor=_package_patterns(common.get("vendor"), f"device {name}.packages.common.vendor"),
-            debug=_package_patterns(common.get("debug"), f"device {name}.packages.common.debug"),
             device=_package_patterns(package_data.get("device"), f"device {name}.packages.device"),
             refs=refs,
             install_mode=install_mode,
@@ -894,15 +905,114 @@ def _parse_output(value: Any, base: Path) -> OutputConfig:
     )
 
 
-def load_config(path: str | Path) -> BuildConfig:
-    source = Path(path).expanduser().resolve()
-    if not source.is_file():
-        raise ConfigError(f"configuration file does not exist: {source}")
+def _read_yaml_mapping(source: Path, where: str) -> dict[str, Any]:
     try:
         raw = yaml.safe_load(source.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         raise ConfigError(f"cannot parse {source}: {exc}") from exc
-    data = _mapping(raw, "configuration")
+    return _mapping(raw, where)
+
+
+def _device_entry_root(source: Path) -> Path:
+    # Standard layout: <repo>/devices/<device>/device.yaml.
+    if source.parent.parent.name == "devices":
+        return source.parent.parent.parent
+    return source.parent
+
+
+def _parse_device_rootfs_profile(
+    source: Path,
+    data: Mapping[str, Any],
+    distribution: str | None,
+    profile: str | None,
+) -> tuple[str, str, Path]:
+    rootfs = _mapping(data.get("rootfs"), "device.rootfs")
+    if not rootfs:
+        raise ConfigError("device.rootfs cannot be empty")
+    unknown = sorted(set(rootfs) - set(DISTRIBUTIONS))
+    if unknown:
+        raise ConfigError(f"unknown device.rootfs distribution(s): {', '.join(unknown)}")
+    selected_distribution = distribution or next(iter(rootfs))
+    if selected_distribution not in rootfs:
+        raise ConfigError(
+            f"unknown rootfs distribution {selected_distribution!r}; "
+            f"available: {', '.join(rootfs)}"
+        )
+    distribution_data = _mapping(
+        rootfs.get(selected_distribution),
+        f"device.rootfs.{selected_distribution}",
+    )
+    _unknown(
+        distribution_data,
+        {"default", "profiles"},
+        f"device.rootfs.{selected_distribution}",
+    )
+    profiles_raw = _mapping(
+        distribution_data.get("profiles"),
+        f"device.rootfs.{selected_distribution}.profiles",
+    )
+    if not profiles_raw:
+        raise ConfigError(f"device.rootfs.{selected_distribution}.profiles cannot be empty")
+    profiles: dict[str, Path] = {}
+    input_root = _device_entry_root(source)
+    for name, value in profiles_raw.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+            raise ConfigError(f"invalid device.rootfs profile name: {name!r}")
+        if not isinstance(value, str) or not value:
+            raise ConfigError(
+                f"device.rootfs.{selected_distribution}.profiles.{name} must be a path"
+            )
+        profiles[name] = _device_input_path(value, input_root, source.parent)
+    default = distribution_data.get("default", next(iter(profiles)))
+    if not isinstance(default, str) or default not in profiles:
+        raise ConfigError(
+            f"device.rootfs.{selected_distribution}.default must name an existing profile"
+        )
+    selected = profile or default
+    if selected not in profiles:
+        raise ConfigError(
+            f"unknown {selected_distribution} rootfs profile {selected!r}; "
+            f"available: {', '.join(sorted(profiles))}"
+        )
+    return selected_distribution, selected, profiles[selected]
+
+
+def _load_device_entry(
+    source: Path,
+    data: Mapping[str, Any],
+    rootfs_distribution: str | None,
+    rootfs_profile: str | None,
+) -> BuildConfig:
+    selected_distribution, selected_profile, rootfs_config = _parse_device_rootfs_profile(
+        source,
+        data,
+        rootfs_distribution,
+        rootfs_profile,
+    )
+    if not rootfs_config.is_file():
+        raise ConfigError(f"rootfs profile configuration does not exist: {rootfs_config}")
+    rootfs_data = _read_yaml_mapping(rootfs_config, "configuration")
+    if "device" in rootfs_data:
+        raise ConfigError("rootfs profile must not set device; select devices via device.yaml")
+    if rootfs_data.get("distribution") != selected_distribution:
+        raise ConfigError(
+            f"rootfs profile {selected_distribution}/{selected_profile} points to "
+            f"{rootfs_data.get('distribution')!r} configuration: {rootfs_config}"
+        )
+    rootfs_data["device"] = {
+        "root": str(source.parent.parent),
+        "name": source.parent.name,
+    }
+    config = _load_build_config(rootfs_config, rootfs_data)
+    return replace(
+        config,
+        entry_path=source,
+        rootfs_distribution=selected_distribution,
+        rootfs_profile=selected_profile,
+    )
+
+
+def _load_build_config(source: Path, data: Mapping[str, Any]) -> BuildConfig:
     _unknown(
         data,
         {
@@ -971,6 +1081,19 @@ def load_config(path: str | Path) -> BuildConfig:
         hooks=_parse_hooks(data.get("hooks"), source.parent),
         output=_parse_output(data.get("output"), source.parent),
     )
+
+
+def load_config(
+    path: str | Path,
+    *,
+    rootfs_distribution: str | None = None,
+    rootfs_profile: str | None = None,
+) -> BuildConfig:
+    source = Path(path).expanduser().resolve()
+    if not source.is_file():
+        raise ConfigError(f"configuration file does not exist: {source}")
+    data = _read_yaml_mapping(source, "configuration")
+    return _load_device_entry(source, data, rootfs_distribution, rootfs_profile)
 
 
 def dump_effective_config(config: BuildConfig, *, redact: bool = True) -> str:

@@ -7,10 +7,31 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from builder.core.command import run_pipeline
+from builder.core.command import run, run_pipeline
 
 
 class CommandTests(unittest.TestCase):
+    def test_command_log_redacts_sensitive_arguments(self) -> None:
+        log = io.StringIO()
+
+        run(
+            [
+                sys.executable,
+                "-c",
+                "print('ok')",
+                "--password",
+                "secret-hash",
+                "http_proxy=http://user:pass@proxy.example:3142",
+            ],
+            log=log,
+        )
+
+        output = log.getvalue()
+        self.assertIn("--password '<redacted>'", output)
+        self.assertIn("<redacted>@proxy.example:3142", output)
+        self.assertNotIn("secret-hash", output)
+        self.assertNotIn("user:pass", output)
+
     def test_pipeline_can_tail_mmdebstrap_dpkg_log(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

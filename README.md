@@ -1,33 +1,59 @@
 # rootfs-builder
 
-`rootfs-builder` 是一个面向嵌入式固件的 Debian/Ubuntu rootfs 构建框架。它支持
-Debian 13（trixie）和 Ubuntu 24.04 LTS（noble），目标架构为 arm64 与
-riscv64，构建过程本身不会调用 `sudo`。
+`rootfs-builder` 是一个面向嵌入式固件的 Debian/Ubuntu rootfs 构建框架。当前仓库的
+默认目标是 Debian 13 Trixie arm64，并按 lichee Debian 的 base 固件思路准备了
+Allwinner overlay、Wi-Fi/BT firmware、本地 `.deb` 包和可随仓库分发的 prebuilt
+base rootfs。
 
-框架提供三个相互独立的产物阶段：
+构建过程本身不调用 `sudo`。宿主机需要预先安装 mmdebstrap、QEMU binfmt、user
+namespace 所需工具和文件系统工具。
+
+## 当前状态
+
+- 默认设备入口：`devices/demo-arm64/device.yaml`
+- Debian rootfs profiles：`configs/debian/trixie/{base,xfce,gnome3,kde}-arm64.yaml`
+- Ubuntu 示例设备：`devices/demo-riscv64/device.yaml`
+- 默认 base：`prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst`
+- lichee overlay：`overlays/lichee/{base,debug,firmware}`
+- 本地包目录：`packages/<group>/arm64/*.deb`
+- 构建输出：`out/dist/`、`out/logs/`、`out/perf/`
+
+`docs/lichee-debian` 只作为本地参考目录保留在工作区并被 `.gitignore` 忽略；实际参与
+构建和分发的 overlay、firmware、packages、prebuilt 已经拷贝到仓库外层目录。
+
+## 构建流程
 
 ```text
 mmdebstrap bootstrap
         │
         ▼
-prebuilt/<distribution>/<suite>/<arch>/*.tar.zst ──► namespace + chroot + overlay + hooks
-                                                        │
-                                                        ├──► out/dist/*-custom.tar.zst
-                                                        └──► out/dist/*-custom.img (sparse ext4)
+prebuilt/<distribution>/<suite>/<arch>/*-base.tar.zst
+        │
+        ▼
+namespace + chroot + overlay + firmware + hooks + local packages
+        │
+        ├──► out/dist/*-custom.tar.zst
+        └──► out/dist/*-custom.img
 ```
 
-每个制品都会生成 SHA-256、JSON manifest、构建日志；压缩包还会生成软件包版本
-清单和脱敏后的有效配置副本。
+每个产物都会生成：
+
+- `*.sha256`
+- `*.manifest.json`
+- `*.build.log`
+- `*.perf.json`
+- `*.packages.txt`，仅压缩包
+- `*.config.yaml`，仅压缩包，已脱敏
 
 ## 快速开始
 
-安装 Ubuntu/Debian 宿主依赖：
+安装宿主依赖：
 
 ```bash
 bash scripts/install-host-deps.sh
 ```
 
-等价的核心安装命令是：
+等价的核心依赖：
 
 ```bash
 sudo apt update
@@ -39,102 +65,92 @@ sudo update-binfmts --enable qemu-aarch64
 sudo update-binfmts --enable qemu-riscv64
 ```
 
-Ubuntu 24.04 默认可能通过 AppArmor 禁止未受约束程序创建 user namespace。在专用
-构建机或 VM 上，可以临时放开并在重启时自动恢复：
+Ubuntu 24.04 默认可能通过 AppArmor 限制未受约束程序创建 user namespace。专用构建机
+或 VM 上可临时放开：
 
 ```bash
 sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 ```
 
-该设置影响整台宿主机的安全边界；共享服务器应配置专用 AppArmor profile，而不是
-永久关闭限制。
-
-安装 CLI 并检查环境：
+安装或刷新 CLI，并检查配置：
 
 ```bash
 make install
-.venv/bin/rootfs-builder doctor -c configs/debian-arm64.yaml
-.venv/bin/rootfs-builder validate -c configs/debian-arm64.yaml
+.venv/bin/rootfs-builder doctor -c devices/demo-arm64/device.yaml
+.venv/bin/rootfs-builder validate -c devices/demo-arm64/device.yaml
+```
+
+不带任何参数运行会进入交互选择：先选设备，再选 rootfs 发行版、profile 和动作。
+
+如果已有旧的 `.venv`，改动 `pyproject.toml` 或 Python 包名后需要刷新 editable install：
+
+```bash
+.venv/bin/pip install -e .
 ```
 
 完整构建 Debian arm64：
 
 ```bash
-.venv/bin/rootfs-builder -v build -c configs/debian-arm64.yaml
+.venv/bin/rootfs-builder -v build -c devices/demo-arm64/device.yaml \
+  --rootfs-distribution debian --rootfs-profile base
 ```
 
-完整构建 Ubuntu riscv64：
+只重建 base rootfs：
 
 ```bash
-.venv/bin/rootfs-builder -v build -c configs/ubuntu-riscv64.yaml
+.venv/bin/rootfs-builder -v bootstrap -c devices/demo-arm64/device.yaml \
+  --rootfs-distribution debian --rootfs-profile xfce --force
 ```
 
-## 两阶段构建
-
-只生成可复用的预编译 rootfs：
-
-```bash
-.venv/bin/rootfs-builder -v bootstrap -c configs/debian-arm64.yaml
-```
-
-默认输出：
-
-```text
-prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
-prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst.manifest.json
-prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst.sha256
-prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst.packages.txt
-prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst.config.yaml
-```
-
-基于预编译包执行 chroot 定制：
+基于已分发的 base 执行定制：
 
 ```bash
 .venv/bin/rootfs-builder -v customize \
-  -c configs/debian-arm64.yaml \
-  --base prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
+  -c devices/demo-arm64/device.yaml \
+  --rootfs-distribution debian --rootfs-profile base \
+  --base prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst \
+  --force
 ```
 
-默认同时输出定制压缩包和 sparse ext4 镜像。可用 `--no-image` 仅生成压缩包，或用
-`--image-output path/to/rootfs.img` 指定镜像路径。
-
-也可以把已有的、经过验证的 rootfs 压缩包单独转为镜像：
+只生成 sparse ext4 镜像：
 
 ```bash
 .venv/bin/rootfs-builder -v image \
-  -c configs/debian-arm64.yaml \
+  -c devices/demo-arm64/device.yaml \
+  --rootfs-distribution debian --rootfs-profile base \
   --rootfs prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst \
-  -o out/dist/debian-base.img
+  -o out/dist/debian-base.img \
+  --force
 ```
 
-第三方可信压缩包没有本框架的 manifest/checksum 时，必须显式增加
-`--allow-unverified-rootfs`；定制命令对应参数为 `--allow-unverified-base`。
+开发环境中也可以不安装 CLI，直接运行模块入口：
 
-## 设备、overlay 和本地 Debian 包
+```bash
+PYTHONPATH=src python3 -m builder validate -c devices/demo-arm64/device.yaml
+```
+
+## 仓库结构
 
 ```text
-configs/                  YAML 构建配置
+configs/<dist>/<suite>/   按发行版和 suite 分类的构建配置
+devices/<device>/         设备定义、设备私有 overlay 和私有 .deb
+hooks/                    pre-overlay、post-overlay、chroot hooks
+overlays/lichee/          已拷出的 lichee base/debug/firmware overlay
+packages/<group>/arm64/   由 device.yaml refs 引用的本地二进制包
 prebuilt/<dist>/<suite>/<arch>/
-                          第一阶段的预编译 rootfs
+                          可分发的 base rootfs 及 sidecars
 out/dist/                 定制压缩包和 ext4 镜像
 out/logs/                 可独立归档的完整构建日志
-out/perf/                 各构建/安装阶段的结构化耗时
-packages/
-  <group>/arm64/          可由 device.yaml refs 直接引用的板级/平台包
-devices/<device>/
-  device.yaml             设备能力和包选择
-  overlays/               直接复制到 rootfs /
-  packages/               设备私有 .deb
-hooks/pre-overlay/        overlay 前、宿主 namespace 内执行
-hooks/post-overlay/       overlay 后、宿主 namespace 内执行
-hooks/chroot/             目标 rootfs 的 chroot 内执行
+out/perf/                 构建阶段耗时 JSON
+src/builder/              Python 实现
+tests/                    单元测试和可选集成测试
 ```
 
-源码按构建阶段和职责分层：
+源码按职责分层：
 
 ```text
 src/builder/
-  cli.py                  命令行入口
+  cli.py                  命令行入口，console script 仍是 rootfs-builder
   build/                  bootstrap/customize/image/build 编排
   core/                   配置、命令执行、错误和工作目录工具
   inputs/                 device packages、overlay、firmware、hooks
@@ -142,47 +158,70 @@ src/builder/
   runtime/                宿主能力检查和 chroot worker
 ```
 
-每个构建配置选择一个设备：
+## Debian arm64 默认目标
 
-```yaml
-device:
-  root: ../devices
-  name: my-board
-```
+`devices/demo-arm64/device.yaml` 的 `debian/base` 当前不是最小 rootfs，而是 Trixie 版本的 lichee base 固件：
 
-设备默认 overlay 不再按发行版或架构分层，`devices/my-board/overlays` 的内容直接以
-rootfs `/` 为根复制。例如：
+- `components` 包含 `main, contrib, non-free, non-free-firmware`
+- `packages.base` 包含系统工具、网络、蓝牙、音频、图形、GStreamer 运行环境等基础包
+- 禁用 APT recommends/suggests，避免无控制膨胀
+- 启用 `allwinner.service`、`awwifibt.service`、`sunxi-debug-tools.service`
+- chroot hook `20-lichee-base.sh` 设置 guest/root、sudo、fstab、systemd、lightdm
+- 输出目录统一在 `out/` 下，prebuilt 单独在 `prebuilt/`
 
-```text
-devices/my-board/overlays/usr/local/bin/my-app
-```
+Trixie 与 bullseye 包集不完全兼容。已剔除或替换的典型项包括 `initscripts`、
+`cpufrequtils`、`ntpdate`、`python-setuptools`、`crda` 等。
 
-会生成 `/usr/local/bin/my-app`。框架拒绝 `..` 逃逸路径、逃逸 rootfs 的符号链接、
-特殊设备文件，以及会破坏 merged-usr 符号链接的目录写入。若基础系统中 `/lib` 指向
-`/usr/lib`，设备应将文件放到 overlay 的 `usr/lib/`。
+同目录下还有三个桌面分发配置：
 
-`device.yaml` 决定设备支持范围以及具体安装哪些公共包和私有包：
+- `xfce-arm64.yaml`：在 base 包集上加入 `task-xfce-desktop` 和 `lightdm`
+- `gnome3-arm64.yaml`：在 base 包集上加入 `task-gnome-desktop` 和 `gdm3`
+- `kde-arm64.yaml`：在 base 包集上加入 `task-kde-desktop` 和 `sddm`
+
+它们的桌面包放在 `packages.base` 中，执行 `bootstrap` 会生成独立的可分发压缩包，例如
+`prebuilt/debian/trixie/arm64/tina-xfce-debian-trixie-arm64-base.tar.zst`。
+
+## device.yaml
+
+设备文件负责引用 overlay、firmware 和本地包，不再通过 Allwinner XML 间接描述包：
 
 ```yaml
 version: 1
 name: my-board
 architectures: [arm64]
-distributions: [debian, ubuntu]
+
+rootfs:
+  debian:
+    default: base
+    profiles:
+      base: configs/debian/trixie/base-arm64.yaml
+      xfce: configs/debian/trixie/xfce-arm64.yaml
+      gnome3: configs/debian/trixie/gnome3-arm64.yaml
+      kde: configs/debian/trixie/kde-arm64.yaml
+  ubuntu:
+    default: base
+    profiles:
+      base: configs/ubuntu/noble/base-arm64.yaml
 
 overlays:
   layers:
-    - ../../board-overlays/common
-    - path: ../../board-overlays/debug
-      name: debug
+    - path: overlays/lichee/base
+      name: lichee-base
+    - path: overlays/lichee/debug
+      name: lichee-debug
 
 firmware:
-  directory: ../../board-overlays/overlay-firmware
+  path: overlays/lichee/firmware
   wifi: [PACKAGE_AIC8800_SDIO_FIRMWARE]
 
 packages:
   install_mode: install       # install | unpack
-  device: [board-daemon_*.deb]
+  device: []
   refs:
+    - path: xserver/arm64/xserver-xorg-mesa-g57_*.deb
+      install: first-boot
+      priority: 1
+      category: xserver
     - path: chromium/arm64/*.deb
       install: first-boot
       priority: 2
@@ -190,28 +229,55 @@ packages:
     - path: ethernet/arm64/*.deb
       install: select
       category: ethernet
-    - path: xserver/arm64/xserver-xorg-mesa-g57_*.deb
-      install: first-boot
-      priority: 1
-      category: xserver
 ```
 
-`overlays.layers` 按顺序应用，最后仍会应用 `devices/<device>/overlays`。`firmware`
-用于 lichee 风格的 `overlay-firmware`：普通系统文件会作为 overlay 应用，`firmware.sh`
-和 `wifi-firmware/` 不会直接复制到 rootfs；`wifi` 中选择的固件会复制到
-`/lib/firmware`。
+规则：
 
-选择器是相对对应包目录的文件名或 glob，每个选择器都必须至少匹配一个 `.deb`。
-`device` 相对 `devices/<device>/packages`，`refs` 相对顶层 `packages/`。旧的
-`common.wifi|vendor|debug` 选择器仍兼容，但新配置建议通过 `firmware` 和 `refs`
-表达。安装前会读取并记录 Package、Version、Architecture、
-分类和 SHA-256；架构必须是目标架构或 `all`，同名包不能重复选择。`install` 使用
-chroot 内的 APT 完成解包、依赖解析和配置；`unpack` 只执行 `dpkg --unpack`。
-`first-boot` 会复制到 `/packages/first-boot/<priority>/`，`select` 会复制到
-`/packages/select/`，供 overlay 中的一次性启动脚本或人工流程处理。框架会在 bootstrap
-中强制包含 `apt`，保证 Debian 与 Ubuntu 的行为一致。
+- `overlays.layers` 按顺序应用，最后应用 `devices/<device>/overlays`
+- `rootfs` 是设备支持的 rootfs 选项；交互模式会标红缺失或架构不匹配的项，但仍允许选择
+- `firmware.path` 指向 lichee 风格 `overlay-firmware`
+- 旧 SDK 的 `firmware.sh` 如存在会被排除，`wifi-firmware/` 不会直接铺到 rootfs
+- `firmware.wifi` 选择的固件会复制到 `/lib/firmware`
+- `packages.refs` 相对顶层 `packages/`
+- 包目录约定是 `packages/<group>/<architecture>/`，例如 `packages/chromium/arm64/`
+- `packages.device` 相对 `devices/<device>/packages`
 
-Pre/post hooks 在 namespace 内运行，并获得：
+本地 `.deb` 会被读取 `Package`、`Version`、`Architecture` 并记录 SHA-256。架构必须是
+目标架构或 `all`，同名包不能重复选择。
+
+安装动作：
+
+- `install`：构建期在目标 rootfs chroot 中用 APT 安装，解析依赖并执行 maintainer scripts
+- `unpack`：构建期执行 `dpkg --unpack`
+- `first-boot`：只复制到 `/packages/first-boot/<priority>/`
+- `select`：只复制到 `/packages/select/`
+
+`first-boot` 和 `select` 不会在 PC 构建机上直接安装。它们用于目标机首启脚本或人工选择流程；
+如果要构建期安装，应显式改成 `install` 或 `unpack`。
+
+## Overlay 和 hooks
+
+Overlay 以 rootfs `/` 为根复制。例如：
+
+```text
+devices/my-board/overlays/usr/local/bin/my-app
+```
+
+会生成：
+
+```text
+/usr/local/bin/my-app
+```
+
+安全限制：
+
+- 拒绝 `..` 逃逸路径
+- 拒绝逃逸 rootfs 的符号链接
+- 拒绝特殊设备文件
+- 拒绝破坏 merged-usr 符号链接的目录写入
+- 基础系统中 `/lib` 指向 `/usr/lib` 时，应把文件放到 overlay 的 `usr/lib/`
+
+Pre/post hooks 在宿主 namespace 内运行，环境变量：
 
 ```text
 ROOTFS
@@ -221,53 +287,75 @@ ROOTFS_ARCHITECTURE
 ```
 
 Chroot hooks 在目标架构环境中由 `/bin/sh` 按配置顺序执行。任一 hook 返回非零状态，
-整次定制立即失败且不会发布半成品。
+整次定制会失败，不发布半成品。
+
+## 输出、日志和缓存
+
+构建日志会实时打印到控制台，同时写入制品旁的 `*.build.log` 和 `out/logs/`。bootstrap
+阶段会额外 tail mmdebstrap 临时 rootfs 内的 `var/log/dpkg.log`，因此长时间的
+arm64 `dpkg --unpack/--configure` 也能看到包级进度。
+
+CLI 自身的 warning/error/info 输出在支持 ANSI 的终端中会自动着色；写入文件的构建
+日志保持纯文本，方便归档、diff 和机器解析。设置 `NO_COLOR=1` 可关闭彩色输出。
+
+`out/perf/` 和制品旁的 `*.perf.json` 会记录：
+
+- `mmdebstrap_install`
+- `archive_extract`
+- `device_overlay`
+- `firmware`
+- `device_deb_stage`
+- `device_deb_install`
+- hooks
+- `archive_pack`
+- `ext4_image`
+
+APT 代理凭据、密码哈希和 SSH key 不会写入有效配置副本；hooks 内容以 SHA-256 记录。
+
+Bootstrap 缓存键包含发行版、架构、suite、镜像、snapshot、keyring 内容、包列表、
+压缩参数和构建器版本。并发构建通过文件锁共享缓存，发布制品使用原子重命名。
 
 ## 配置要点
 
-完整示例见 `configs/`。所有相对路径都相对于 YAML 文件自身所在目录解析。
+设备入口见 `devices/`，rootfs profile 见 `configs/`。设备文件中的 overlay、firmware
+和 package refs 相对仓库顶层解析；rootfs profile 中的 hooks/output 等路径相对 profile
+YAML 自身所在目录解析。
 
 ```yaml
 version: 1
-name: my-product
-distribution: debian       # debian | ubuntu
-suite: trixie              # Debian: trixie; Ubuntu: noble
-architecture: arm64        # arm64 | riscv64
+name: tina
+distribution: debian
+suite: trixie
+architecture: arm64
+components: [main, contrib, non-free, non-free-firmware]
 
 packages:
-  base: [ca-certificates]  # bootstrap 阶段
-  additional: [locales]    # customize/chroot 阶段
+  base: [ca-certificates, systemd-sysv]
+  additional: []
 
-device:
-  root: ../devices
-  name: my-board
+apt:
+  extra_options:
+    - APT::Install-Recommends "false"
+    - APT::Install-Suggests "false"
 
 output:
-  prebuilt_directory: ../prebuilt
-  directory: ../out/dist
-  log_directory: ../out/logs
-  performance_directory: ../out/perf
+  prebuilt_directory: ../../../prebuilt
+  directory: ../../../out/dist
+  log_directory: ../../../out/logs
+  performance_directory: ../../../out/perf
+  work_directory: ../../../.work/rootfs-builder
+  cache_directory: ../../../.cache/rootfs-builder
   format: tar.zst
   image:
     enabled: true
-    size: auto             # 也可写 2GiB
+    size: auto
     minimum_size: 512MiB
     free_space: 256MiB
-    label: rootfs
-    block_size: 4096
-    reserved_percent: 0
+    label: tina-rootfs
 ```
 
-自动镜像大小按 rootfs 表观大小、ext4 元数据余量和 `free_space` 估算，再对齐到 MiB。
-固定大小不足时，`mke2fs` 会失败且制品不会发布。镜像通过 `truncate` 创建并由
-`mke2fs -d` 填充，因此未使用区域保留为空洞。验证稀疏效果：
-
-```bash
-du -h out/dist/*.img
-du -h --apparent-size out/dist/*.img
-```
-
-第一条是实际占用空间，第二条是镜像逻辑容量。
+镜像大小为 `auto` 时，会按 rootfs 表观大小、ext4 元数据余量和 `free_space` 估算并对齐
+到 MiB。固定大小不足时 `mke2fs` 会失败，产物不会发布。
 
 使用 snapshot 锁定软件源输入：
 
@@ -278,30 +366,18 @@ snapshot:
   check_valid_until: false
 ```
 
-不指定 `url` 时，Debian 与 Ubuntu 分别使用官方 snapshot URL。普通镜像仍是默认值。
-若配置 `output.source_date_epoch`，归档时间戳和 ext4 创建时间会使用该固定值。
+配置 `output.source_date_epoch` 后，归档时间戳和 ext4 创建时间会使用该固定值。
 
-## 日志、perf、缓存和检查
+## 检查和测试
 
-日志同时放在制品旁的 `*.build.log` 与 `out/logs/`。APT 代理凭据、密码哈希和 SSH key
-不会写入有效配置副本；实际 hook 内容以 SHA-256 记录。
-
-每个制品旁和 `out/perf/` 中都会生成 `*.perf.json`，记录 `mmdebstrap_install`、
-`apt_update`、`repository_package_install`、`device_deb_install`、overlay、各类 hook、
-归档和 ext4 镜像耗时。本地 `.deb` 保持一个 APT 事务以保证依赖正确，perf 事件中会
-列出该事务包含的每个包及其版本和分类。
-
-Bootstrap 缓存键包含发行版、架构、suite、镜像、snapshot、keyring 内容、包列表、
-压缩参数和构建器版本。并发构建通过文件锁共享缓存，发布制品使用原子重命名。
-
-检查压缩包：
+检查 rootfs 压缩包：
 
 ```bash
 .venv/bin/rootfs-builder inspect prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
 .venv/bin/rootfs-builder inspect --json prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
 ```
 
-运行测试：
+运行单元测试：
 
 ```bash
 make test
@@ -316,12 +392,11 @@ make test-integration \
 
 ## 权限与限制
 
-- 仅支持 Linux 构建宿主。
-- 框架不执行 `sudo`，也不会自动注册 binfmt 或修改 sysctl。
-- user namespace 需要 `/etc/subuid`、`/etc/subgid` 中至少 65536 个映射 ID。
-- Rootless 定制无法创建静态设备节点；构建时绑定 `/dev`，定制制品不携带这些节点，
-  目标启动后应由 devtmpfs/udev 提供 `/dev`。
-- 跨架构 chroot 要求宿主提前启用对应 QEMU binfmt；构建时还会实际执行目标
-  `/bin/true`，避免只检查注册文件造成误判。
+- 仅支持 Linux 构建宿主
+- 框架不执行 `sudo`，也不会自动注册 binfmt 或修改 sysctl
+- user namespace 需要 `/etc/subuid`、`/etc/subgid` 中至少 65536 个映射 ID
+- 跨架构 chroot 要求宿主提前启用对应 QEMU binfmt
+- 构建时会实际执行目标 `/bin/true`，避免只检查注册文件造成误判
+- Rootless 定制无法创建静态设备节点；目标启动后应由 devtmpfs/udev 提供 `/dev`
 - 输出范围是 rootfs 压缩包和 sparse ext4 文件系统镜像，不包含分区表、GPT/MBR、
-  bootloader 或内核。
+  bootloader 或内核

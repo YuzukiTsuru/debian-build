@@ -19,6 +19,7 @@ from builder.artifacts.filesystem_image import write_image_metadata
 from builder.artifacts.metadata import sidecar_path, verify_input_metadata
 from builder.artifacts.perf import write_performance
 from builder.core.workspace import remove_workspace
+from builder.utils.log import write_build_context
 
 
 LOG = logging.getLogger(__name__)
@@ -73,7 +74,9 @@ def build_image(
         json.dumps(
             {
                 "operation": "image",
-                "config": str(config.source_path),
+                "config": str(config.entry_path or config.source_path),
+                "rootfs_distribution": config.rootfs_distribution,
+                "rootfs_profile": config.rootfs_profile,
                 "base": str(rootfs_archive),
                 "rootfs": str(rootfs),
                 "image": str(temporary),
@@ -92,6 +95,26 @@ def build_image(
         with log_path.open("w", encoding="utf-8") as raw_log:
             log = TeeLog(raw_log)
             log.write(f"rootfs-builder image source={rootfs_archive}\n")
+            write_build_context(
+                log,
+                "image",
+                config,
+                values={
+                    "source_archive": rootfs_archive,
+                    "image": image,
+                    "temporary_image": temporary,
+                    "work_directory": work,
+                    "rootfs": rootfs,
+                    "job": job,
+                    "report": report,
+                    "log_path": log_path,
+                    "allow_unverified_rootfs": allow_unverified,
+                    "image_size": config.output.image.size or "auto",
+                    "image_minimum_size": config.output.image.minimum_size,
+                    "image_free_space": config.output.image.free_space,
+                },
+                command=command,
+            )
             run(command, env={"ROOTFS_BUILDER_WORKER_STDIO_LOG": "1"}, log=log)
         if not temporary.is_file() or not report.is_file():
             raise BuilderError("image worker completed without producing its outputs")

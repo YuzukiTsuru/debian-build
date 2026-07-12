@@ -17,6 +17,7 @@ from builder.runtime.host import require_host
 from builder.artifacts.metadata import sidecar_path, write_metadata
 from builder.artifacts.perf import PerfRecorder, write_performance
 from builder.core.workspace import remove_workspace
+from builder.utils.log import write_build_context, write_log_kv, write_log_section
 
 
 LOG = logging.getLogger(__name__)
@@ -112,15 +113,36 @@ def bootstrap(
         with log_path.open("w", encoding="utf-8") as raw_log:
             log = TeeLog(raw_log)
             log.write(f"rootfs-builder bootstrap target={config.distribution}:{config.suite}:{config.architecture}\n")
+            write_build_context(
+                log,
+                "bootstrap",
+                config,
+                values={
+                    "artifact": artifact,
+                    "temporary": temporary,
+                    "work_directory": work,
+                    "log_path": log_path,
+                    "cache_enabled": config.output.use_cache,
+                    "cache_key": cache_key,
+                    "compression": f"{config.output.format} level={config.output.compression_level}",
+                    "source_date_epoch": config.output.source_date_epoch,
+                },
+                command=command,
+            )
             if config.output.use_cache:
                 with cache_lock(config.output.cache_directory, cache_key):
                     cache_details = {"key": cache_key, "hit": False}
+                    write_log_section(log, "bootstrap cache")
+                    write_log_kv(log, "cache_directory", config.output.cache_directory)
+                    write_log_kv(log, "cache_key", cache_key)
                     with perf.measure("bootstrap_cache_lookup", cache_details):
                         cache_hit = restore(config, cache_key, temporary)
                         cache_details["hit"] = cache_hit
+                    write_log_kv(log, "cache_hit", cache_hit)
                     if cache_hit:
                         log.write(f"cache hit: {cache_key}\n")
                     else:
+                        write_log_section(log, "mmdebstrap")
                         with perf.measure("mmdebstrap_install"):
                             run_pipeline(
                                 command,
@@ -133,6 +155,7 @@ def bootstrap(
                         validate_archive(temporary)
                         store(config, cache_key, temporary)
             else:
+                write_log_section(log, "mmdebstrap")
                 with perf.measure("mmdebstrap_install"):
                     run_pipeline(
                         command,

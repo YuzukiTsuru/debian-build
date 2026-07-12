@@ -3,8 +3,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sys
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from builder import __version__
 from builder.artifacts.archive import sha256_file, validate_archive
@@ -20,6 +23,7 @@ from builder.runtime.host import doctor_summary, inspect_host
 from builder.build.image import build_image
 from builder.artifacts.metadata import os_release, package_inventory, read_manifest
 from builder.inputs.overlay import resolve_layers
+from builder.utils.log import colorize, configure_logging, should_color
 
 
 LOG = logging.getLogger("rootfs-builder")
@@ -31,7 +35,19 @@ def _path(value: str) -> Path:
 
 def _add_config(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "-c", "--config", required=True, type=_path, help="YAML build configuration"
+        "-c",
+        "--config",
+        required=True,
+        type=_path,
+        help="YAML device configuration",
+    )
+    parser.add_argument(
+        "--rootfs-distribution",
+        help="rootfs distribution name from the selected device.yaml",
+    )
+    parser.add_argument(
+        "--rootfs-profile",
+        help="rootfs profile name from the selected device.yaml",
     )
 
 
@@ -50,7 +66,18 @@ def parser() -> argparse.ArgumentParser:
 
     doctor = commands.add_parser("doctor", help="check host build capabilities")
     doctor.add_argument(
-        "-c", "--config", type=_path, help="also check a target configuration"
+        "-c",
+        "--config",
+        type=_path,
+        help="also check a target device configuration",
+    )
+    doctor.add_argument(
+        "--rootfs-distribution",
+        help="rootfs distribution name from the selected device.yaml",
+    )
+    doctor.add_argument(
+        "--rootfs-profile",
+        help="rootfs profile name from the selected device.yaml",
     )
     doctor.add_argument(
         "--stage", choices=("bootstrap", "customize", "image", "all"), default="all"
@@ -134,15 +161,6 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
-def _configure_logging(verbosity: int) -> None:
-    level = logging.WARNING
-    if verbosity == 1:
-        level = logging.INFO
-    elif verbosity >= 2:
-        level = logging.DEBUG
-    logging.basicConfig(level=level, format="%(levelname)s: %(message)s")
-
-
 def _validate_local_inputs(config) -> dict[str, Any]:
     layers = resolve_layers(config)
     hooks = {
@@ -160,8 +178,16 @@ def _validate_local_inputs(config) -> dict[str, Any]:
     }
 
 
+def _load_config_argument(arguments: argparse.Namespace):
+    return load_config(
+        arguments.config,
+        rootfs_distribution=getattr(arguments, "rootfs_distribution", None),
+        rootfs_profile=getattr(arguments, "rootfs_profile", None),
+    )
+
+
 def _command_doctor(arguments: argparse.Namespace) -> int:
-    config = load_config(arguments.config) if arguments.config else None
+    config = _load_config_argument(arguments) if arguments.config else None
     checks = inspect_host(config, stage=arguments.stage)
     if arguments.json:
         print(json.dumps([item.to_dict() for item in checks], indent=2))
@@ -171,7 +197,7 @@ def _command_doctor(arguments: argparse.Namespace) -> int:
 
 
 def _command_validate(arguments: argparse.Namespace) -> int:
-    config = load_config(arguments.config)
+    config = _load_config_argument(arguments)
     details = _validate_local_inputs(config)
     if arguments.show_effective:
         print(dump_effective_config(config), end="")
@@ -179,6 +205,7 @@ def _command_validate(arguments: argparse.Namespace) -> int:
         print(
             f"configuration is valid: {config.distribution} {config.suite} "
             f"{config.architecture}; device={config.device.name}; "
+            f"rootfs={config.rootfs_distribution}/{config.rootfs_profile}; "
             f"{len(details['device_packages'])} local package(s)"
         )
     if arguments.check_host:
@@ -223,7 +250,7 @@ def dispatch(arguments: argparse.Namespace) -> int:
         return _command_validate(arguments)
     if arguments.command == "inspect":
         return _command_inspect(arguments)
-    config = load_config(arguments.config)
+    config = _load_config_argument(arguments)
     if arguments.command == "bootstrap":
         result = bootstrap(config, output=arguments.output, force=arguments.force)
         print(result.artifact)
@@ -269,9 +296,165 @@ def dispatch(arguments: argparse.Namespace) -> int:
     raise AssertionError(f"unhandled command: {arguments.command}")
 
 
+def _select(prompt: str, options: list[str], *, default: int = 0) -> str:
+    return _select_entries(
+        prompt,
+        [(option, option) for option in options],
+        default=default,
+    )
+
+
+def _select_entries(
+    prompt: str,
+    entries: list[tuple[str, str]],
+    *,
+    default: int = 0,
+) -> str:
+    if not entries:
+        raise BuilderError(f"no options available for {prompt}")
+    print(prompt)
+    for index, (label, _value) in enumerate(entries, 1):
+        suffix = " [default]" if index - 1 == default else ""
+        print(f"  {index}. {label}{suffix}")
+    while True:
+        raw = input("> ").strip()
+        if not raw:
+            return entries[default][1]
+        if raw.isdigit() and 1 <= int(raw) <= len(entries):
+            return entries[int(raw) - 1][1]
+        print(f"enter a number from 1 to {len(entries)}")
+
+
+def _yes_no(prompt: str, *, default: bool = False) -> bool:
+    suffix = "Y/n" if default else "y/N"
+    raw = input(f"{prompt} [{suffix}] ").strip().lower()
+    if not raw:
+        return default
+    return raw in {"y", "yes"}
+
+
+def _device_paths(root: Path = Path("devices")) -> list[Path]:
+    if not root.is_dir():
+        return []
+    return sorted(path / "device.yaml" for path in root.iterdir() if (path / "device.yaml").is_file())
+
+
+def _device_rootfs_choices(path: Path) -> tuple[str, list[tuple[str, list[tuple[str, str]]]]]:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise BuilderError(f"cannot parse {path}: {exc}") from exc
+    rootfs = data.get("rootfs") or {}
+    if not isinstance(rootfs, dict) or not rootfs:
+        raise BuilderError(f"device has no rootfs profiles: {path}")
+    choices: list[tuple[str, list[tuple[str, str]]]] = []
+    color_enabled = should_color(sys.stdout)
+    for distribution, details in rootfs.items():
+        if not isinstance(details, dict):
+            continue
+        profiles = details.get("profiles") or {}
+        if not isinstance(profiles, dict):
+            profiles = {}
+        entries: list[tuple[str, str]] = []
+        for profile, raw_path in profiles.items():
+            label = str(profile)
+            reason = _rootfs_profile_issue(path, str(distribution), str(raw_path))
+            if reason:
+                label = colorize(f"{label} ({reason})", "red", enabled=color_enabled)
+            entries.append((label, str(profile)))
+        if entries:
+            choices.append((str(distribution), entries))
+    if not choices:
+        raise BuilderError(f"device has no rootfs profiles: {path}")
+    return choices[0][0], choices
+
+
+def _rootfs_profile_issue(device: Path, distribution: str, raw_path: str) -> str | None:
+    root = device.parent.parent.parent if device.parent.parent.name == "devices" else device.parent
+    path = (root / raw_path).resolve()
+    if not path.is_file():
+        return "missing"
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        device_data = yaml.safe_load(device.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError:
+        return "invalid"
+    if data.get("distribution") != distribution:
+        return "distribution mismatch"
+    architectures = device_data.get("architectures") or []
+    if data.get("architecture") not in architectures:
+        return "arch mismatch"
+    return None
+
+
+def _interactive_argv() -> list[str]:
+    devices = _device_paths()
+    labels = [path.parent.name for path in devices]
+    device_label = _select("Select device:", labels)
+    device = devices[labels.index(device_label)]
+    default_distribution, distributions = _device_rootfs_choices(device)
+    distribution_names = [name for name, _profiles in distributions]
+    distribution = _select(
+        "Select rootfs distribution:",
+        distribution_names,
+        default=distribution_names.index(default_distribution),
+    )
+    _, profiles = distributions[distribution_names.index(distribution)]
+    device_data = yaml.safe_load(device.read_text(encoding="utf-8")) or {}
+    default_profile = (
+        (device_data.get("rootfs") or {}).get(distribution, {}).get("default")
+        or profiles[0][1]
+    )
+    profile_values = [value for _label, value in profiles]
+    profile = _select_entries(
+        "Select rootfs profile:",
+        profiles,
+        default=profile_values.index(default_profile) if default_profile in profile_values else 0,
+    )
+    command = _select(
+        "Select action:",
+        ["validate", "doctor", "bootstrap", "build", "customize", "image"],
+    )
+    result = [
+        command,
+        "-c",
+        str(device),
+        "--rootfs-distribution",
+        distribution,
+        "--rootfs-profile",
+        profile,
+    ]
+    if command in {"bootstrap", "build"} and _yes_no("Replace existing outputs with --force?"):
+        result.append("--force")
+    if command == "customize":
+        config = load_config(
+            device,
+            rootfs_distribution=distribution,
+            rootfs_profile=profile,
+        )
+        base = input(f"Base archive [{config.artifact_path('base')}]: ").strip()
+        result.extend(["--base", base or str(config.artifact_path("base"))])
+        if _yes_no("Replace existing outputs with --force?"):
+            result.append("--force")
+    if command == "image":
+        config = load_config(
+            device,
+            rootfs_distribution=distribution,
+            rootfs_profile=profile,
+        )
+        rootfs = input(f"Rootfs archive [{config.artifact_path('base')}]: ").strip()
+        result.extend(["--rootfs", rootfs or str(config.artifact_path("base"))])
+        if _yes_no("Replace existing image with --force?"):
+            result.append("--force")
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
-    arguments = parser().parse_args(argv)
-    _configure_logging(arguments.verbose)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if not raw_argv:
+        raw_argv = _interactive_argv()
+    arguments = parser().parse_args(raw_argv)
+    configure_logging(arguments.verbose)
     try:
         return dispatch(arguments)
     except BuilderError as exc:

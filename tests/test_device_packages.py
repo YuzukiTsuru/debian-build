@@ -40,7 +40,7 @@ Description: rootfs-builder test package
 
 @unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is required")
 class DevicePackageTests(unittest.TestCase):
-    def test_resolves_common_and_private_packages_with_metadata(self) -> None:
+    def test_resolves_refs_and_private_packages_with_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             config_path = write_config(root)
@@ -48,26 +48,21 @@ class DevicePackageTests(unittest.TestCase):
             private = root / "devices/test-device/packages/board-test_1.0_arm64.deb"
             build_deb(wifi, "wifi-test", "all")
             build_deb(private, "board-test", "arm64")
-            (root / "devices/test-device/device.yaml").write_text(
-                """\
-version: 1
-name: test-device
-architectures: [arm64]
-distributions: [debian]
-packages:
-  install_mode: install
-  common:
-    wifi: ["wifi-test_*.deb"]
-    vendor: []
-    debug: []
-  device: ["board-test_*.deb"]
-""",
+            definition = root / "devices/test-device/device.yaml"
+            definition.write_text(
+                definition.read_text().replace(
+                    "packages:\n",
+                    "packages:\n"
+                    "  refs:\n"
+                    "    - path: wifi/wifi-test_*.deb\n"
+                    "      category: wifi\n",
+                ).replace("device: []", 'device: ["board-test_*.deb"]'),
                 encoding="utf-8",
             )
             packages = resolve_device_packages(load_config(config_path))
             self.assertEqual(
                 [(item["package"], item["category"]) for item in packages],
-                [("wifi-test", "common:wifi"), ("board-test", "device")],
+                [("board-test", "device"), ("wifi-test", "wifi")],
             )
             self.assertTrue(all(len(item["sha256"]) == 64 for item in packages))
 
@@ -94,8 +89,8 @@ packages:
                 definition.read_text().replace(
                     "packages:\n",
                     "packages:\n"
-                    "  common:\n"
-                    '    wifi: ["missing_*.deb"]\n',
+                    "  refs:\n"
+                    "    - path: wifi/missing_*.deb\n",
                 ),
                 encoding="utf-8",
             )

@@ -1,12 +1,13 @@
 version: 1
 name: demo-riscv64
 architectures: [riscv64]
-distributions: [ubuntu]
+
+rootfs:
+  ubuntu:
+    default: base
+    profiles:
+      base: configs/ubuntu/noble/base-riscv64.yaml
 
 packages:
   install_mode: install
-  common:
-    wifi: []
-    vendor: []
-    debug: []
   device: []

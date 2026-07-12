@@ -139,9 +139,6 @@ def inspect_host(config: BuildConfig | None = None, *, stage: str = "all") -> li
         selections = config.device.packages
         if any(
             (
-                selections.wifi,
-                selections.vendor,
-                selections.debug,
                 selections.device,
                 selections.refs,
             )

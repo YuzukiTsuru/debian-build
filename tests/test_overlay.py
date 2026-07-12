@@ -75,9 +75,9 @@ class OverlayTests(unittest.TestCase):
                     "packages:\n",
                     "overlays:\n"
                     "  layers:\n"
-                    "    - ../../common-overlay\n"
+                    "    - common-overlay\n"
                     "firmware:\n"
-                    "  directory: ../../overlay-firmware\n"
+                    "  path: overlay-firmware\n"
                     "  wifi: [PACKAGE_RTL8723DS_FIRMWARE]\n\n"
                     "packages:\n",
                 ),

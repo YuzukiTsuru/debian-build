@@ -41,23 +41,6 @@ def resolve_device_packages(config: BuildConfig) -> list[dict[str, Any]]:
     selection = config.device.packages
     common = config.device.common_packages_directory
     candidates: list[tuple[str, Path, dict[str, Any]]] = []
-    for category in ("wifi", "vendor", "debug"):
-        patterns = getattr(selection, category)
-        candidates.extend(
-            (
-                f"common:{category}",
-                path,
-                {
-                    "source": "selector",
-                    "install_action": selection.install_mode,
-                },
-            )
-            for path in _selected_files(
-                common / category,
-                patterns,
-                f"packages/{category}",
-            )
-        )
     candidates.extend(
         (
             "device",

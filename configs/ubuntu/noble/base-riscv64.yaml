@@ -29,29 +29,26 @@ system:
     enable: []
     disable: []
 
-device:
-  root: ../devices
-  name: demo-riscv64
 
 hooks:
   pre_overlay:
-    - ../hooks/pre-overlay/10-prepare.sh
+    - ../../../hooks/pre-overlay/10-prepare.sh
   post_overlay:
-    - ../hooks/post-overlay/50-verify.sh
+    - ../../../hooks/post-overlay/50-verify.sh
   chroot:
-    - ../hooks/chroot/90-finish.sh
+    - ../../../hooks/chroot/90-finish.sh
   environment:
     PRODUCT_NAME: tina-demo
 
 output:
-  directory: ../out/dist
-  prebuilt_directory: ../prebuilt
-  log_directory: ../out/logs
-  performance_directory: ../out/perf
+  directory: ../../../out/dist
+  prebuilt_directory: ../../../prebuilt
+  log_directory: ../../../out/logs
+  performance_directory: ../../../out/perf
   format: tar.zst
   compression_level: 10
-  work_directory: ../.work/rootfs-builder
-  cache_directory: ../.cache/rootfs-builder
+  work_directory: ../../../.work/rootfs-builder
+  cache_directory: ../../../.cache/rootfs-builder
   use_cache: true
   keep_workdir_on_failure: false
   source_date_epoch: 1751328000

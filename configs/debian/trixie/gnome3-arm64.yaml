@@ -1,0 +1,165 @@
+version: 1
+name: tina-gnome3
+distribution: debian
+suite: trixie
+architecture: arm64
+components: [main, contrib, non-free, non-free-firmware]
+
+packages:
+  base:
+    - adduser
+    - anacron
+    - apt
+    - apt-utils
+    - apt-transport-https
+    - bash-completion
+    - bc
+    - busybox
+    - binfmt-support
+    - binutils
+    - build-essential
+    - ca-certificates
+    - console-setup
+    - debian-keyring
+    - file
+    - gpiod
+    - gnupg
+    - initramfs-tools
+    - input-utils
+    - idlestat
+    - kbd
+    - kmod
+    - locales
+    - lsb-release
+    - lsof
+    - libgpiod-dev
+    - linux-cpupower
+    - mawk
+    - netbase
+    - netcat-openbsd
+    - ntpsec-ntpdate
+    - openssh-client
+    - openssh-server
+    - powerdebug
+    - powertop
+    - procps
+    - psmisc
+    - python3-pip
+    - python3-libgpiod
+    - python3-setuptools
+    - read-edid
+    - resolvconf
+    - rsyslog
+    - ssh-import-id
+    - strace
+    - sudo
+    - trace-cmd
+    - udev
+    - user-setup
+    - whiptail
+    - mesa-utils
+    - systemd-sysv
+    - acpi-support-base
+    - bzip2
+    - can-utils
+    - curl
+    - evtest
+    - gdisk
+    - hardinfo
+    - htop
+    - i2c-tools
+    - less
+    - iotop
+    - ntfs-3g
+    - lm-sensors
+    - parted
+    - unzip
+    - usb-modeswitch
+    - usbutils
+    - vim
+    - vim-tiny
+    - v4l-utils
+    - wget
+    - xinput
+    - zip
+    - bluez
+    - alsa-utils
+    - pulseaudio-module-bluetooth
+    - rhythmbox
+    - sox
+    - libsox-fmt-all
+    - ffmpeg
+    - ethtool
+    - dnsmasq-base
+    - hostapd
+    - ifupdown
+    - iperf
+    - iperf3
+    - iproute2
+    - iptables
+    - iputils-ping
+    - isc-dhcp-client
+    - iw
+    - net-tools
+    - rfkill
+    - wireless-regdb
+    - wireless-tools
+    - wpasupplicant
+    - network-manager
+    - arch-install-scripts
+    - weston
+    - xwayland
+    - x11-apps
+    - task-gnome-desktop
+    - gdm3
+  additional: []
+
+apt:
+  retries: 3
+  keep_cache: false
+  extra_options:
+    - APT::Install-Recommends "false"
+    - APT::Install-Suggests "false"
+
+system:
+  hostname: localhost
+  locale: en_US.UTF-8
+  services:
+    enable:
+      - allwinner.service
+      - awwifibt.service
+      - sunxi-debug-tools.service
+    disable: []
+
+
+hooks:
+  pre_overlay:
+    - ../../../hooks/pre-overlay/10-prepare.sh
+  post_overlay:
+    - ../../../hooks/post-overlay/50-verify.sh
+  chroot:
+    - ../../../hooks/chroot/20-lichee-base.sh
+    - ../../../hooks/chroot/90-finish.sh
+  environment:
+    PRODUCT_NAME: tina-gnome3
+
+output:
+  directory: ../../../out/dist
+  prebuilt_directory: ../../../prebuilt
+  log_directory: ../../../out/logs
+  performance_directory: ../../../out/perf
+  format: tar.zst
+  compression_level: 10
+  work_directory: ../../../.work/rootfs-builder
+  cache_directory: ../../../.cache/rootfs-builder
+  use_cache: true
+  keep_workdir_on_failure: false
+  source_date_epoch: 1751328000
+  image:
+    enabled: true
+    size: auto
+    minimum_size: 512MiB
+    free_space: 256MiB
+    label: tina-gnome3
+    block_size: 4096
+    reserved_percent: 0
