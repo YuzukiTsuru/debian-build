@@ -2,8 +2,8 @@
 
 `rootfs-builder` 是一个面向嵌入式固件的 Debian/Ubuntu rootfs 构建框架。当前仓库的
 默认目标是 Debian 13 Trixie arm64，并按 lichee Debian 的 base 固件思路准备了
-Allwinner overlay、Wi-Fi/BT firmware、本地 `.deb` 包和可随仓库分发的 prebuilt
-base rootfs。
+Allwinner overlay、Wi-Fi/BT firmware 和本地 `.deb` 包。prebuilt base rootfs 由
+构建命令在本地生成，可用于分发，但不由 Git 跟踪。
 
 构建过程本身不调用 `sudo`。宿主机需要预先安装 mmdebstrap、QEMU binfmt、user
 namespace 所需工具和文件系统工具。
@@ -14,13 +14,14 @@ namespace 所需工具和文件系统工具。
 - Debian rootfs profiles：`configs/debian/trixie/{base,xfce,gnome3,kde}.yaml`
 - Ubuntu Noble profiles：`configs/ubuntu/noble/{base,xfce,gnome3,kde}.yaml`
 - Ubuntu RISC-V 示例：`devices/demo-riscv64/device.yaml` 复用 `configs/ubuntu/noble/base.yaml`
-- 默认 base：`prebuilt/debian/trixie/base/arm64/rootfs.tar.zst`
+- 默认 base 生成路径：`prebuilt/debian/trixie/base/arm64/rootfs.tar.zst`
 - lichee overlay：`overlays/lichee/{base,debug,firmware}`
 - 本地包目录：`packages/<source>/<group>/<arch>/*.deb`
 - 构建输出：`out/dist/`、`out/logs/`、`out/perf/`
 
 `docs/lichee-debian` 只作为本地参考目录保留在工作区并被 `.gitignore` 忽略；实际参与
-构建和分发的 overlay、firmware、packages、prebuilt 已经拷贝到仓库外层目录。
+构建的 overlay、firmware、packages 已经拷贝到仓库外层目录。`prebuilt/` 是本地生成
+目录，已被 `.gitignore` 忽略。
 
 ## 构建流程
 
@@ -144,7 +145,7 @@ packages/common/<group>/<arch>/
 packages/<dist>-<suite>/<group>/<arch>/
                           指定发行版/suite 的本地二进制包源
 prebuilt/<dist>/<suite>/<profile>/<arch>/
-                          可分发的 base rootfs 及 sidecars
+                          本地生成的可分发 base rootfs 及 sidecars，Git 忽略
 out/dist/                 定制压缩包和 ext4 镜像
 out/logs/                 可独立归档的完整构建日志
 out/perf/                 构建阶段耗时 JSON

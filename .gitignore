@@ -13,4 +13,5 @@ docs/
 /.cache/rootfs-builder/
 /.work/rootfs-builder/
 /out/
+/prebuilt/
 /build/
