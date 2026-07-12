@@ -17,7 +17,7 @@ namespace 所需工具和文件系统工具。
 - 默认 base 生成路径：`prebuilt/debian/trixie/base/arm64/rootfs.tar.zst`
 - lichee overlay：`overlays/lichee/{base,debug,firmware}`
 - 本地包目录：`packages/<source>/<group>/<arch>/*.deb`
-- 构建输出：`out/dist/`、`out/logs/`、`out/perf/`
+- 构建输出：`out/dist/`、`out/logs/`、`out/perf/`、`out/work/rootfs-builder/`
 
 `docs/lichee-debian` 只作为本地参考目录保留在工作区并被 `.gitignore` 忽略；实际参与
 构建的 overlay、firmware、packages 已经拷贝到仓库外层目录。`prebuilt/` 是本地生成
@@ -149,6 +149,7 @@ prebuilt/<dist>/<suite>/<profile>/<arch>/
 out/dist/                 定制压缩包和 ext4 镜像
 out/logs/                 可独立归档的完整构建日志
 out/perf/                 构建阶段耗时 JSON
+out/work/rootfs-builder/  构建临时工作目录，失败时可保留用于排查
 src/builder/              Python 实现
 tests/                    单元测试和可选集成测试
 ```
@@ -312,6 +313,8 @@ Chroot hooks 在目标架构环境中由 `/bin/sh` 按配置顺序执行。任�
 构建日志会实时打印到控制台，同时实时写入 `out/logs/`。构建完成后，同一份日志会复制到
 制品旁的 `*.build.log`。bootstrap 阶段会额外 tail mmdebstrap 临时 rootfs 内的
 `var/log/dpkg.log`，因此长时间的 arm64 `dpkg --unpack/--configure` 也能看到包级进度。
+长时间没有子进程输出时，日志会每 60 秒写入 heartbeat，包含阶段名、已运行时间、空闲
+时间和正在生成的输出文件大小。
 
 CLI 自身的 warning/error/info 输出在支持 ANSI 的终端中会自动着色；写入文件的构建
 日志保持纯文本，方便归档、diff 和机器解析。设置 `NO_COLOR=1` 可关闭彩色输出。

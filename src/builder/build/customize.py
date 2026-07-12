@@ -157,7 +157,13 @@ def customize(
                 },
                 command=command,
             )
-            run(command, env={"ROOTFS_BUILDER_WORKER_STDIO_LOG": "1"}, log=log)
+            run(
+                command,
+                env={"ROOTFS_BUILDER_WORKER_STDIO_LOG": "1"},
+                log=log,
+                heartbeat_interval=60.0,
+                heartbeat_label="customize worker",
+            )
         if not temporary.is_file() or not report_path.is_file():
             raise BuilderError("customization worker completed without producing its outputs")
         customized_archive_details = validate_archive(temporary)

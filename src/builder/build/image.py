@@ -123,7 +123,13 @@ def build_image(
                 },
                 command=command,
             )
-            run(command, env={"ROOTFS_BUILDER_WORKER_STDIO_LOG": "1"}, log=log)
+            run(
+                command,
+                env={"ROOTFS_BUILDER_WORKER_STDIO_LOG": "1"},
+                log=log,
+                heartbeat_interval=60.0,
+                heartbeat_label="image worker",
+            )
         if not temporary.is_file() or not report.is_file():
             raise BuilderError("image worker completed without producing its outputs")
         details = json.loads(report.read_text(encoding="utf-8"))["image"]

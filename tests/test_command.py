@@ -92,6 +92,46 @@ class CommandTests(unittest.TestCase):
             self.assertIn("configure alpha:all", log.getvalue())
             self.assertIn("configure beta:all", log.getvalue())
 
+    def test_command_heartbeat_logs_idle_process(self) -> None:
+        log = io.StringIO()
+
+        run(
+            [sys.executable, "-c", "import time; time.sleep(0.3)"],
+            log=log,
+            heartbeat_interval=0.1,
+            heartbeat_label="test command",
+        )
+
+        self.assertIn("[heartbeat] test command still running", log.getvalue())
+
+    def test_pipeline_heartbeat_logs_idle_process(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            producer = [
+                sys.executable,
+                "-c",
+                "import sys, time; time.sleep(0.3); sys.stdout.buffer.write(b'payload')",
+            ]
+            consumer = [
+                sys.executable,
+                "-c",
+                "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())",
+            ]
+            output = root / "out.bin"
+            log = io.StringIO()
+
+            run_pipeline(
+                producer,
+                consumer,
+                output,
+                log=log,
+                heartbeat_interval=0.1,
+                heartbeat_label="test pipeline",
+            )
+
+            self.assertEqual(output.read_bytes(), b"payload")
+            self.assertIn("[heartbeat] test pipeline still running", log.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

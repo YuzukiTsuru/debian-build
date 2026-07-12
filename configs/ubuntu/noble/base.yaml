@@ -20,7 +20,6 @@ packages:
     - ca-certificates
     - console-setup
     - ubuntu-minimal
-    - ubuntu-standard
     - ubuntu-keyring
     - file
     - gpiod
@@ -34,7 +33,7 @@ packages:
     - lsb-release
     - lsof
     - libgpiod-dev
-    - linux-cpupower
+    - linux-tools-generic
     - mawk
     - netbase
     - netcat-openbsd

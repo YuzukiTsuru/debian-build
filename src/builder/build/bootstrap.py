@@ -60,7 +60,11 @@ def mmdebstrap_command(config: BuildConfig) -> list[str]:
 
 
 def _build_environment(config: BuildConfig) -> dict[str, str]:
-    environment = {"LC_ALL": "C.UTF-8"}
+    environment = {
+        "DEBIAN_FRONTEND": "noninteractive",
+        "DEBCONF_NONINTERACTIVE_SEEN": "true",
+        "LC_ALL": "C.UTF-8",
+    }
     if config.output.source_date_epoch is not None:
         environment["SOURCE_DATE_EPOCH"] = str(config.output.source_date_epoch)
     if config.apt.proxy:
@@ -157,6 +161,8 @@ def bootstrap(
                                 env=_build_environment(config),
                                 log=log,
                                 tail_mmdebstrap_dpkg_log=True,
+                                heartbeat_interval=60.0,
+                                heartbeat_label="mmdebstrap",
                             )
                         validate_archive(temporary)
                         store(config, cache_key, temporary)
@@ -170,6 +176,8 @@ def bootstrap(
                         env=_build_environment(config),
                         log=log,
                         tail_mmdebstrap_dpkg_log=True,
+                        heartbeat_interval=60.0,
+                        heartbeat_label="mmdebstrap",
                     )
         archive_details = validate_archive(temporary)
         if force:

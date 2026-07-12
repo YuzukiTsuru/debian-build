@@ -62,6 +62,8 @@ def run(
     log: IO[str] | None = None,
     check: bool = True,
     capture: bool = False,
+    heartbeat_interval: float | None = None,
+    heartbeat_label: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     log_rendered = format_log_command(command)
     LOG.debug("running: %s", log_rendered)
@@ -95,20 +97,40 @@ def run(
     output: list[str] = []
     tail: deque[str] = deque(maxlen=12)
     last_chunk = ""
+    log_lock = threading.Lock()
+    stop_event = threading.Event()
+    last_activity = [time.monotonic()]
+    heartbeat = _start_heartbeat(
+        log=log,
+        tail=tail,
+        lock=log_lock,
+        stop_event=stop_event,
+        last_activity=last_activity,
+        interval=heartbeat_interval,
+        label=heartbeat_label or "command",
+    )
     assert process.stdout is not None
-    with process.stdout:
-        for chunk in process.stdout:
-            last_chunk = chunk
-            if log:
-                log.write(chunk)
+    try:
+        with process.stdout:
+            for chunk in process.stdout:
+                last_chunk = chunk
+                with log_lock:
+                    last_activity[0] = time.monotonic()
+                    if log:
+                        log.write(chunk)
+                        log.flush()
+                    if capture:
+                        output.append(chunk)
+                    tail.extend(chunk.rstrip("\n").splitlines())
+        returncode = process.wait()
+        if log and last_chunk and not last_chunk.endswith("\n"):
+            with log_lock:
+                log.write("\n")
                 log.flush()
-            if capture:
-                output.append(chunk)
-            tail.extend(chunk.rstrip("\n").splitlines())
-    returncode = process.wait()
-    if log and last_chunk and not last_chunk.endswith("\n"):
-        log.write("\n")
-        log.flush()
+    finally:
+        stop_event.set()
+        if heartbeat:
+            heartbeat.join()
     stdout = "".join(output) if capture else None
     if capture and stdout:
         LOG.debug("output: %s", stdout.rstrip())
@@ -136,11 +158,14 @@ def _drain_binary_stream(
     mmdebstrap_tailers: set[Path] | None = None,
     stop_event: threading.Event | None = None,
     tailer_threads: list[threading.Thread] | None = None,
+    last_activity: list[float] | None = None,
 ) -> None:
     try:
         for chunk in iter(stream.readline, b""):
             text = chunk.decode(errors="replace")
             with lock:
+                if last_activity is not None:
+                    last_activity[0] = time.monotonic()
                 if log:
                     try:
                         log.write(text)
@@ -166,6 +191,7 @@ def _drain_binary_stream(
                             "tail": tail,
                             "lock": lock,
                             "stop_event": stop_event,
+                            "last_activity": last_activity,
                         },
                         daemon=True,
                     )
@@ -182,6 +208,7 @@ def _tail_text_file(
     tail: deque[str],
     lock: threading.Lock,
     stop_event: threading.Event,
+    last_activity: list[float] | None = None,
 ) -> None:
     offset = 0
     while True:
@@ -196,6 +223,8 @@ def _tail_text_file(
                     if not line:
                         break
                     with lock:
+                        if last_activity is not None:
+                            last_activity[0] = time.monotonic()
                         if log:
                             try:
                                 log.write(line)
@@ -210,6 +239,62 @@ def _tail_text_file(
         time.sleep(0.25)
 
 
+def _start_heartbeat(
+    *,
+    log: IO[str] | None,
+    tail: deque[str],
+    lock: threading.Lock,
+    stop_event: threading.Event,
+    last_activity: list[float],
+    interval: float | None,
+    label: str,
+    output: Path | None = None,
+) -> threading.Thread | None:
+    if log is None or interval is None or interval <= 0:
+        return None
+    started_at = time.monotonic()
+
+    def beat() -> None:
+        while not stop_event.wait(interval):
+            now = time.monotonic()
+            with lock:
+                idle_for = now - last_activity[0]
+                if idle_for < interval:
+                    continue
+                parts = [
+                    f"[heartbeat] {label} still running",
+                    f"elapsed={_format_duration(now - started_at)}",
+                    f"idle={_format_duration(idle_for)}",
+                ]
+                if output is not None and output.exists():
+                    try:
+                        parts.append(f"output_size={output.stat().st_size}")
+                    except OSError:
+                        pass
+                line = " ".join(parts) + "\n"
+                try:
+                    log.write(line)
+                    log.flush()
+                except ValueError:
+                    return
+                tail.extend(line.rstrip("\n").splitlines())
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    return thread
+
+
+def _format_duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    minutes, remainder = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m{remainder:02d}s"
+    if minutes:
+        return f"{minutes}m{remainder:02d}s"
+    return f"{remainder}s"
+
+
 def run_pipeline(
     producer: Sequence[str],
     consumer: Sequence[str],
@@ -218,6 +303,8 @@ def run_pipeline(
     env: Mapping[str, str] | None = None,
     log: IO[str] | None = None,
     tail_mmdebstrap_dpkg_log: bool = False,
+    heartbeat_interval: float | None = None,
+    heartbeat_label: str | None = None,
 ) -> None:
     log_producer_text = format_log_command(producer)
     log_consumer_text = format_log_command(consumer)
@@ -234,6 +321,7 @@ def run_pipeline(
     error_tail: deque[str] = deque(maxlen=15)
     error_lock = threading.Lock()
     stop_event = threading.Event()
+    last_activity = [time.monotonic()]
     mmdebstrap_tailers: set[Path] | None = set() if tail_mmdebstrap_dpkg_log else None
     tailer_threads: list[threading.Thread] = []
     with output.open("wb") as stream:
@@ -252,6 +340,16 @@ def run_pipeline(
             env=process_env,
         )
         first.stdout.close()
+        heartbeat = _start_heartbeat(
+            log=log,
+            tail=error_tail,
+            lock=error_lock,
+            stop_event=stop_event,
+            last_activity=last_activity,
+            interval=heartbeat_interval,
+            label=heartbeat_label or "pipeline",
+            output=output,
+        )
         drainers = []
         assert first.stderr is not None
         assert second.stderr is not None
@@ -266,6 +364,7 @@ def run_pipeline(
                     "mmdebstrap_tailers": mmdebstrap_tailers,
                     "stop_event": stop_event,
                     "tailer_threads": tailer_threads,
+                    "last_activity": last_activity,
                 },
                 daemon=True,
             )
@@ -278,6 +377,8 @@ def run_pipeline(
         stop_event.set()
         for tailer in tailer_threads:
             tailer.join()
+        if heartbeat:
+            heartbeat.join()
     if log:
         log.flush()
     if first.returncode or second.returncode:
