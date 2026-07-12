@@ -134,8 +134,11 @@ def _drain_binary_stream(
             text = chunk.decode(errors="replace")
             with lock:
                 if log:
-                    log.write(text)
-                    log.flush()
+                    try:
+                        log.write(text)
+                        log.flush()
+                    except ValueError:
+                        pass
                 tail.extend(text.rstrip("\n").splitlines())
             if mmdebstrap_tailers is not None and stop_event is not None and tailer_threads is not None:
                 for line in text.splitlines():
@@ -186,8 +189,11 @@ def _tail_text_file(
                         break
                     with lock:
                         if log:
-                            log.write(line)
-                            log.flush()
+                            try:
+                                log.write(line)
+                                log.flush()
+                            except ValueError:
+                                pass
                         tail.extend(line.rstrip("\n").splitlines())
                 offset = stream.tell()
         if stop_event.is_set():
@@ -272,6 +278,6 @@ def run_pipeline(
         raise CommandError(
             "pipeline failed "
             f"(producer={first.returncode}, consumer={second.returncode}): "
-            f"{producer_text} | {consumer_text}"
+            f"{log_producer_text} | {log_consumer_text}"
             + (f"\n{tail}" if tail else "")
         )

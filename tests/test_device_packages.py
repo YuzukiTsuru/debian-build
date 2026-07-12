@@ -44,7 +44,7 @@ class DevicePackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             config_path = write_config(root)
-            wifi = root / "packages/wifi/wifi-test_1.0_all.deb"
+            wifi = root / "packages/common/wifi/wifi-test_1.0_all.deb"
             private = root / "devices/test-device/packages/board-test_1.0_arm64.deb"
             build_deb(wifi, "wifi-test", "all")
             build_deb(private, "board-test", "arm64")
@@ -102,9 +102,9 @@ class DevicePackageTests(unittest.TestCase):
             root = Path(temporary)
             config_path = write_config(root)
             package_root = root / "packages"
-            common = package_root / "common/arm64"
-            platform = package_root / "platform/arm64"
-            select = package_root / "select/arm64"
+            common = package_root / "common/multimedia/arm64"
+            platform = package_root / "debian-trixie/platform/arm64"
+            select = package_root / "common/select/arm64"
             first_boot = common / "first_1.0_all.deb"
             platform_deb = platform / "platform_1.0_arm64.deb"
             select_deb = select / "select_1.0_all.deb"
@@ -117,11 +117,12 @@ class DevicePackageTests(unittest.TestCase):
                     "packages:\n",
                     "packages:\n"
                     "  refs:\n"
-                    "    - path: common/arm64/*.deb\n"
+                    "    - path: multimedia/arm64/*.deb\n"
                     "      install: first-boot\n"
                     "      priority: 2\n"
                     "      category: multimedia\n"
                     "    - path: platform/arm64/platform_1.0_arm64.deb\n"
+                    "      source: debian-trixie\n"
                     "      install: first-boot\n"
                     "      priority: 4\n"
                     "      category: platform\n"
@@ -138,6 +139,14 @@ class DevicePackageTests(unittest.TestCase):
                     ("first", "first-boot", 2),
                     ("platform", "first-boot", 4),
                     ("select", "select", 3),
+                ],
+            )
+            self.assertEqual(
+                [(item["package"], item.get("package_source")) for item in packages],
+                [
+                    ("first", "common"),
+                    ("platform", "debian-trixie"),
+                    ("select", "common"),
                 ],
             )
 

@@ -160,6 +160,7 @@ class DevicePackagesConfig:
 class DevicePackageRefConfig:
     path: str
     install_action: str
+    source: str = "common"
     priority: int = 3
     category: str = "ref"
 
@@ -264,15 +265,12 @@ class BuildConfig:
 
     def artifact_path(self, stage: str) -> Path:
         suffix = self.output.format
-        directory = (
-            self.prebuilt_target_directory()
-            if stage == "base"
-            else self.output.directory
-        )
-        device = "" if stage == "base" else f"-{self.device.name}"
-        return directory / (
-            f"{self.name}{device}-{self.distribution}-{self.suite}-"
-            f"{self.architecture}-{stage}.{suffix}"
+        if stage == "base":
+            return self.prebuilt_target_directory() / f"rootfs.{suffix}"
+        profile = self.rootfs_profile or self.name
+        return self.output.directory / (
+            f"{self.device.name}-{self.distribution}-{self.suite}-"
+            f"{profile}-{self.architecture}-{stage}.{suffix}"
         )
 
     def prebuilt_target_directory(self) -> Path:
@@ -280,13 +278,15 @@ class BuildConfig:
             self.output.prebuilt_directory
             / self.distribution
             / self.suite
+            / (self.rootfs_profile or self.name)
             / self.architecture
         )
 
     def image_path(self, stage: str = "custom") -> Path:
+        profile = self.rootfs_profile or self.name
         return self.output.directory / (
-            f"{self.name}-{self.device.name}-{self.distribution}-{self.suite}-"
-            f"{self.architecture}-{stage}.img"
+            f"{self.device.name}-{self.distribution}-{self.suite}-"
+            f"{profile}-{self.architecture}-{stage}.img"
         )
 
     def effective_dict(self, *, redact: bool = False) -> dict[str, Any]:
@@ -517,6 +517,14 @@ def _safe_relative_path(value: str, where: str) -> str:
     return path.as_posix()
 
 
+def _safe_package_source(value: Any, where: str) -> str:
+    if value is None:
+        return "common"
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
+        raise ConfigError(f"{where} must be a safe package source name")
+    return value
+
+
 def _device_input_path(value: str, input_root: Path, device_directory: Path) -> Path:
     path = Path(value).expanduser()
     if path.is_absolute():
@@ -618,15 +626,17 @@ def _parse_package_refs(
                 DevicePackageRefConfig(
                     path=path,
                     install_action=default_install_action,
+                    source="common",
                 )
             )
             continue
         data = _mapping(item, where)
-        _unknown(data, {"path", "install", "priority", "category"}, where)
+        _unknown(data, {"path", "source", "install", "priority", "category"}, where)
         path_value = data.get("path")
         if not isinstance(path_value, str) or not path_value:
             raise ConfigError(f"{where}.path must be a package path")
         path = _package_patterns([path_value], f"{where}.path")[0]
+        source = _safe_package_source(data.get("source"), f"{where}.source")
         install_action = _parse_package_install_action(
             data.get("install"),
             f"{where}.install",
@@ -642,6 +652,7 @@ def _parse_package_refs(
             DevicePackageRefConfig(
                 path=path,
                 install_action=install_action,
+                source=source,
                 priority=priority,
                 category=category,
             )
@@ -925,6 +936,7 @@ def _parse_device_rootfs_profile(
     data: Mapping[str, Any],
     distribution: str | None,
     profile: str | None,
+    rootfs_config: str | Path | None,
 ) -> tuple[str, str, Path]:
     rootfs = _mapping(data.get("rootfs"), "device.rootfs")
     if not rootfs:
@@ -932,6 +944,17 @@ def _parse_device_rootfs_profile(
     unknown = sorted(set(rootfs) - set(DISTRIBUTIONS))
     if unknown:
         raise ConfigError(f"unknown device.rootfs distribution(s): {', '.join(unknown)}")
+    input_root = _device_entry_root(source)
+    if rootfs_config is not None:
+        explicit_config = _device_input_path(str(rootfs_config), input_root, source.parent)
+        selected_profile = profile or _profile_name_from_path(explicit_config)
+        selected_distribution = distribution
+        if selected_distribution is None and explicit_config.is_file():
+            explicit_data = _read_yaml_mapping(explicit_config, "rootfs profile configuration")
+            value = explicit_data.get("distribution")
+            if isinstance(value, str) and value:
+                selected_distribution = value
+        return selected_distribution or next(iter(rootfs)), selected_profile, explicit_config
     selected_distribution = distribution or next(iter(rootfs))
     if selected_distribution not in rootfs:
         raise ConfigError(
@@ -954,7 +977,6 @@ def _parse_device_rootfs_profile(
     if not profiles_raw:
         raise ConfigError(f"device.rootfs.{selected_distribution}.profiles cannot be empty")
     profiles: dict[str, Path] = {}
-    input_root = _device_entry_root(source)
     for name, value in profiles_raw.items():
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
             raise ConfigError(f"invalid device.rootfs profile name: {name!r}")
@@ -977,18 +999,44 @@ def _parse_device_rootfs_profile(
     return selected_distribution, selected, profiles[selected]
 
 
+def _profile_name_from_path(path: Path) -> str:
+    return path.stem
+
+
+def _parse_device_architecture(
+    source: Path,
+    data: Mapping[str, Any],
+    architecture: str | None,
+) -> str:
+    name = data.get("name", source.parent.name)
+    architectures = tuple(_str_list(data.get("architectures"), f"device {name}.architectures"))
+    if not architectures or any(item not in SUPPORTED_ARCHITECTURES for item in architectures):
+        raise ConfigError(f"device {name}.architectures must list supported target architectures")
+    selected = architecture or architectures[0]
+    if selected not in architectures:
+        raise ConfigError(
+            f"device {name} does not support architecture {selected}; "
+            f"available: {', '.join(architectures)}"
+        )
+    return selected
+
+
 def _load_device_entry(
     source: Path,
     data: Mapping[str, Any],
     rootfs_distribution: str | None,
     rootfs_profile: str | None,
+    rootfs_config: str | Path | None,
+    architecture: str | None,
 ) -> BuildConfig:
     selected_distribution, selected_profile, rootfs_config = _parse_device_rootfs_profile(
         source,
         data,
         rootfs_distribution,
         rootfs_profile,
+        rootfs_config,
     )
+    selected_architecture = _parse_device_architecture(source, data, architecture)
     if not rootfs_config.is_file():
         raise ConfigError(f"rootfs profile configuration does not exist: {rootfs_config}")
     rootfs_data = _read_yaml_mapping(rootfs_config, "configuration")
@@ -1003,7 +1051,7 @@ def _load_device_entry(
         "root": str(source.parent.parent),
         "name": source.parent.name,
     }
-    config = _load_build_config(rootfs_config, rootfs_data)
+    config = _load_build_config(rootfs_config, rootfs_data, selected_architecture)
     return replace(
         config,
         entry_path=source,
@@ -1012,11 +1060,15 @@ def _load_device_entry(
     )
 
 
-def _load_build_config(source: Path, data: Mapping[str, Any]) -> BuildConfig:
+def _load_build_config(
+    source: Path,
+    data: Mapping[str, Any],
+    architecture: str,
+) -> BuildConfig:
     _unknown(
         data,
         {
-            "version", "name", "distribution", "suite", "architecture", "mirror",
+            "version", "name", "distribution", "suite", "mirror",
             "components", "keyring", "variant", "snapshot", "apt", "packages",
             "system", "device", "hooks", "output",
         },
@@ -1035,7 +1087,6 @@ def _load_build_config(source: Path, data: Mapping[str, Any]) -> BuildConfig:
             f"unsupported {distribution} suite {suite!r}; supported: "
             f"{', '.join(defaults.supported_suites)}"
         )
-    architecture = data.get("architecture")
     if architecture not in SUPPORTED_ARCHITECTURES:
         raise ConfigError(
             f"architecture must be one of: {', '.join(SUPPORTED_ARCHITECTURES)}"
@@ -1088,12 +1139,21 @@ def load_config(
     *,
     rootfs_distribution: str | None = None,
     rootfs_profile: str | None = None,
+    rootfs_config: str | Path | None = None,
+    architecture: str | None = None,
 ) -> BuildConfig:
     source = Path(path).expanduser().resolve()
     if not source.is_file():
         raise ConfigError(f"configuration file does not exist: {source}")
     data = _read_yaml_mapping(source, "configuration")
-    return _load_device_entry(source, data, rootfs_distribution, rootfs_profile)
+    return _load_device_entry(
+        source,
+        data,
+        rootfs_distribution,
+        rootfs_profile,
+        rootfs_config,
+        architecture,
+    )
 
 
 def dump_effective_config(config: BuildConfig, *, redact: bool = True) -> str:

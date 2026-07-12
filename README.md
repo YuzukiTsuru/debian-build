@@ -11,11 +11,12 @@ namespace 所需工具和文件系统工具。
 ## 当前状态
 
 - 默认设备入口：`devices/demo-arm64/device.yaml`
-- Debian rootfs profiles：`configs/debian/trixie/{base,xfce,gnome3,kde}-arm64.yaml`
-- Ubuntu 示例设备：`devices/demo-riscv64/device.yaml`
-- 默认 base：`prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst`
+- Debian rootfs profiles：`configs/debian/trixie/{base,xfce,gnome3,kde}.yaml`
+- Ubuntu Noble profiles：`configs/ubuntu/noble/{base,xfce,gnome3,kde}.yaml`
+- Ubuntu RISC-V 示例：`devices/demo-riscv64/device.yaml` 复用 `configs/ubuntu/noble/base.yaml`
+- 默认 base：`prebuilt/debian/trixie/base/arm64/rootfs.tar.zst`
 - lichee overlay：`overlays/lichee/{base,debug,firmware}`
-- 本地包目录：`packages/<group>/arm64/*.deb`
+- 本地包目录：`packages/<source>/<group>/<arch>/*.deb`
 - 构建输出：`out/dist/`、`out/logs/`、`out/perf/`
 
 `docs/lichee-debian` 只作为本地参考目录保留在工作区并被 `.gitignore` 忽略；实际参与
@@ -27,7 +28,7 @@ namespace 所需工具和文件系统工具。
 mmdebstrap bootstrap
         │
         ▼
-prebuilt/<distribution>/<suite>/<arch>/*-base.tar.zst
+prebuilt/<distribution>/<suite>/<profile>/<arch>/rootfs.tar.zst
         │
         ▼
 namespace + chroot + overlay + firmware + hooks + local packages
@@ -81,6 +82,8 @@ make install
 ```
 
 不带任何参数运行会进入交互选择：先选设备，再选 rootfs 发行版、profile 和动作。
+交互模式以 `device.yaml` 的 `rootfs` 作为设备支持列表，同时会扫描 `configs/`
+下的其它 rootfs 配置；不在支持列表里的项会标红为 `unsupported`，但仍可选择。
 
 如果已有旧的 `.venv`，改动 `pyproject.toml` 或 Python 包名后需要刷新 editable install：
 
@@ -99,7 +102,7 @@ make install
 
 ```bash
 .venv/bin/rootfs-builder -v bootstrap -c devices/demo-arm64/device.yaml \
-  --rootfs-distribution debian --rootfs-profile xfce --force
+  --rootfs-distribution debian --rootfs-profile base --force
 ```
 
 基于已分发的 base 执行定制：
@@ -108,7 +111,7 @@ make install
 .venv/bin/rootfs-builder -v customize \
   -c devices/demo-arm64/device.yaml \
   --rootfs-distribution debian --rootfs-profile base \
-  --base prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst \
+  --base prebuilt/debian/trixie/base/arm64/rootfs.tar.zst \
   --force
 ```
 
@@ -118,7 +121,7 @@ make install
 .venv/bin/rootfs-builder -v image \
   -c devices/demo-arm64/device.yaml \
   --rootfs-distribution debian --rootfs-profile base \
-  --rootfs prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst \
+  --rootfs prebuilt/debian/trixie/base/arm64/rootfs.tar.zst \
   -o out/dist/debian-base.img \
   --force
 ```
@@ -136,8 +139,11 @@ configs/<dist>/<suite>/   按发行版和 suite 分类的构建配置
 devices/<device>/         设备定义、设备私有 overlay 和私有 .deb
 hooks/                    pre-overlay、post-overlay、chroot hooks
 overlays/lichee/          已拷出的 lichee base/debug/firmware overlay
-packages/<group>/arm64/   由 device.yaml refs 引用的本地二进制包
-prebuilt/<dist>/<suite>/<arch>/
+packages/common/<group>/<arch>/
+                          默认本地二进制包源
+packages/<dist>-<suite>/<group>/<arch>/
+                          指定发行版/suite 的本地二进制包源
+prebuilt/<dist>/<suite>/<profile>/<arch>/
                           可分发的 base rootfs 及 sidecars
 out/dist/                 定制压缩包和 ext4 镜像
 out/logs/                 可独立归档的完整构建日志
@@ -174,12 +180,12 @@ Trixie 与 bullseye 包集不完全兼容。已剔除或替换的典型项包括
 
 同目录下还有三个桌面分发配置：
 
-- `xfce-arm64.yaml`：在 base 包集上加入 `task-xfce-desktop` 和 `lightdm`
-- `gnome3-arm64.yaml`：在 base 包集上加入 `task-gnome-desktop` 和 `gdm3`
-- `kde-arm64.yaml`：在 base 包集上加入 `task-kde-desktop` 和 `sddm`
+- `xfce.yaml`：在 base 包集上加入 `task-xfce-desktop` 和 `lightdm`
+- `gnome3.yaml`：在 base 包集上加入 `task-gnome-desktop` 和 `gdm3`
+- `kde.yaml`：在 base 包集上加入 `task-kde-desktop` 和 `sddm`
 
 它们的桌面包放在 `packages.base` 中，执行 `bootstrap` 会生成独立的可分发压缩包，例如
-`prebuilt/debian/trixie/arm64/tina-xfce-debian-trixie-arm64-base.tar.zst`。
+`prebuilt/debian/trixie/xfce/arm64/rootfs.tar.zst`。
 
 ## device.yaml
 
@@ -194,14 +200,17 @@ rootfs:
   debian:
     default: base
     profiles:
-      base: configs/debian/trixie/base-arm64.yaml
-      xfce: configs/debian/trixie/xfce-arm64.yaml
-      gnome3: configs/debian/trixie/gnome3-arm64.yaml
-      kde: configs/debian/trixie/kde-arm64.yaml
+      base: configs/debian/trixie/base.yaml
+      xfce: configs/debian/trixie/xfce.yaml
+      gnome3: configs/debian/trixie/gnome3.yaml
+      kde: configs/debian/trixie/kde.yaml
   ubuntu:
     default: base
     profiles:
-      base: configs/ubuntu/noble/base-arm64.yaml
+      base: configs/ubuntu/noble/base.yaml
+      xfce: configs/ubuntu/noble/xfce.yaml
+      gnome3: configs/ubuntu/noble/gnome3.yaml
+      kde: configs/ubuntu/noble/kde.yaml
 
 overlays:
   layers:
@@ -219,6 +228,7 @@ packages:
   device: []
   refs:
     - path: xserver/arm64/xserver-xorg-mesa-g57_*.deb
+      source: debian-bullseye
       install: first-boot
       priority: 1
       category: xserver
@@ -234,13 +244,20 @@ packages:
 规则：
 
 - `overlays.layers` 按顺序应用，最后应用 `devices/<device>/overlays`
-- `rootfs` 是设备支持的 rootfs 选项；交互模式会标红缺失或架构不匹配的项，但仍允许选择
+- `architectures` 是设备支持的目标架构；rootfs profile 不再写架构
+- `rootfs` 是设备支持的 rootfs 选项；交互模式也会显示未支持的 `configs/` 配置，缺失或未支持的项会标红但仍允许选择
 - `firmware.path` 指向 lichee 风格 `overlay-firmware`
 - 旧 SDK 的 `firmware.sh` 如存在会被排除，`wifi-firmware/` 不会直接铺到 rootfs
 - `firmware.wifi` 选择的固件会复制到 `/lib/firmware`
-- `packages.refs` 相对顶层 `packages/`
-- 包目录约定是 `packages/<group>/<architecture>/`，例如 `packages/chromium/arm64/`
+- `packages.refs[].path` 相对 `packages/<source>/`
+- `packages.refs[].source` 默认是 `common`；指定发行版/suite 时使用类似 `debian-bullseye`、`debian-trixie` 的目录名
+- 包目录约定是 `packages/<source>/<group>/<architecture>/`，例如 `packages/common/chromium/arm64/`
 - `packages.device` 相对 `devices/<device>/packages`
+
+当前从 `docs/lichee-debian/packages/arm64` 拷出的包集放在
+`packages/debian-bullseye/<group>/arm64/`。如果后续补 trixie 版 deb，应放到
+`packages/debian-trixie/<group>/arm64/`，并在设备 YAML 里把对应条目的 `source` 指向
+`debian-trixie`。
 
 本地 `.deb` 会被读取 `Package`、`Version`、`Architecture` 并记录 SHA-256。架构必须是
 目标架构或 `all`，同名包不能重复选择。
@@ -319,14 +336,14 @@ Bootstrap 缓存键包含发行版、架构、suite、镜像、snapshot、keyrin
 
 设备入口见 `devices/`，rootfs profile 见 `configs/`。设备文件中的 overlay、firmware
 和 package refs 相对仓库顶层解析；rootfs profile 中的 hooks/output 等路径相对 profile
-YAML 自身所在目录解析。
+YAML 自身所在目录解析。目标架构来自 `device.yaml` 的 `architectures`，不写在
+rootfs profile 里。
 
 ```yaml
 version: 1
 name: tina
 distribution: debian
 suite: trixie
-architecture: arm64
 components: [main, contrib, non-free, non-free-firmware]
 
 packages:
@@ -373,8 +390,8 @@ snapshot:
 检查 rootfs 压缩包：
 
 ```bash
-.venv/bin/rootfs-builder inspect prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
-.venv/bin/rootfs-builder inspect --json prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
+.venv/bin/rootfs-builder inspect prebuilt/debian/trixie/base/arm64/rootfs.tar.zst
+.venv/bin/rootfs-builder inspect --json prebuilt/debian/trixie/base/arm64/rootfs.tar.zst
 ```
 
 运行单元测试：
@@ -387,7 +404,7 @@ make test
 
 ```bash
 make test-integration \
-  ROOTFS=prebuilt/debian/trixie/arm64/tina-debian-trixie-arm64-base.tar.zst
+  ROOTFS=prebuilt/debian/trixie/base/arm64/rootfs.tar.zst
 ```
 
 ## 权限与限制

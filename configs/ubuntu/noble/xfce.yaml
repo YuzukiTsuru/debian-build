@@ -1,9 +1,8 @@
 version: 1
-name: tina-gnome3
-distribution: debian
-suite: trixie
-architecture: arm64
-components: [main, contrib, non-free, non-free-firmware]
+name: tina-xfce
+distribution: ubuntu
+suite: noble
+components: [main, universe, restricted, multiverse]
 
 packages:
   base:
@@ -20,7 +19,9 @@ packages:
     - build-essential
     - ca-certificates
     - console-setup
-    - debian-keyring
+    - ubuntu-minimal
+    - ubuntu-standard
+    - ubuntu-keyring
     - file
     - gpiod
     - gnupg
@@ -59,7 +60,6 @@ packages:
     - whiptail
     - mesa-utils
     - systemd-sysv
-    - acpi-support-base
     - bzip2
     - can-utils
     - curl
@@ -110,8 +110,9 @@ packages:
     - weston
     - xwayland
     - x11-apps
-    - task-gnome-desktop
-    - gdm3
+    - xfce4
+    - xfce4-goodies
+    - lightdm
   additional: []
 
 apt:
@@ -141,7 +142,7 @@ hooks:
     - ../../../hooks/chroot/20-lichee-base.sh
     - ../../../hooks/chroot/90-finish.sh
   environment:
-    PRODUCT_NAME: tina-gnome3
+    PRODUCT_NAME: tina-ubuntu-xfce
 
 output:
   directory: ../../../out/dist
@@ -160,6 +161,6 @@ output:
     size: auto
     minimum_size: 512MiB
     free_space: 256MiB
-    label: tina-gnome3
+    label: tina-xfce
     block_size: 4096
     reserved_percent: 0

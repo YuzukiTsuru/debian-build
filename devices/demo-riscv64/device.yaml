@@ -6,7 +6,7 @@ rootfs:
   ubuntu:
     default: base
     profiles:
-      base: configs/ubuntu/noble/base-riscv64.yaml
+      base: configs/ubuntu/noble/base.yaml
 
 packages:
   install_mode: install

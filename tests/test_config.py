@@ -22,8 +22,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.output.performance_directory, root / "out/perf")
             self.assertEqual(
                 config.artifact_path("base"),
-                root
-                / "prebuilt/debian/trixie/arm64/test-debian-trixie-arm64-base.tar.zst",
+                root / "prebuilt/debian/trixie/base/arm64/rootfs.tar.zst",
             )
             self.assertEqual(config.effective_mirror, "https://deb.debian.org/debian")
 
@@ -102,6 +101,34 @@ class ConfigTests(unittest.TestCase):
             config = load_config(path)
             self.assertTrue(config.output.image.enabled)
             self.assertEqual(config.output.image.minimum_size, 384 * 1024**2)
+
+    def test_loads_explicit_rootfs_config_not_listed_by_device(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            device = write_config(root)
+            profile = root / "configs/debian/trixie/xfce.yaml"
+            profile.parent.mkdir(parents=True, exist_ok=True)
+            profile.write_text(
+                """\
+version: 1
+name: xfce
+distribution: debian
+suite: trixie
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ConfigError, "unknown debian rootfs profile"):
+                load_config(device, rootfs_distribution="debian", rootfs_profile="xfce")
+            config = load_config(
+                device,
+                rootfs_distribution="debian",
+                rootfs_profile="xfce",
+                rootfs_config="configs/debian/trixie/xfce.yaml",
+            )
+            self.assertEqual(config.source_path, profile.resolve())
+            self.assertEqual(config.entry_path, device.resolve())
+            self.assertEqual(config.rootfs_distribution, "debian")
+            self.assertEqual(config.rootfs_profile, "xfce")
 
 
 if __name__ == "__main__":

@@ -39,7 +39,7 @@ def _deb_field(path: Path, field: str) -> str:
 
 def resolve_device_packages(config: BuildConfig) -> list[dict[str, Any]]:
     selection = config.device.packages
-    common = config.device.common_packages_directory
+    package_root = config.device.common_packages_directory
     candidates: list[tuple[str, Path, dict[str, Any]]] = []
     candidates.extend(
         (
@@ -57,21 +57,23 @@ def resolve_device_packages(config: BuildConfig) -> list[dict[str, Any]]:
         )
     )
     for ref in selection.refs:
+        source_directory = package_root / ref.source
         candidates.extend(
             (
                 ref.category,
                 path,
                 {
                     "source": "ref",
+                    "package_source": ref.source,
                     "install_action": ref.install_action,
                     "priority": ref.priority,
                     "selector": ref.path,
                 },
             )
             for path in _selected_files(
-                common,
+                source_directory,
                 (ref.path,),
-                f"packages/{ref.path}",
+                f"packages/{ref.source}/{ref.path}",
             )
         )
     packages: list[dict[str, Any]] = []

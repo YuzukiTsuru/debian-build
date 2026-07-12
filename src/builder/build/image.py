@@ -77,6 +77,8 @@ def build_image(
                 "config": str(config.entry_path or config.source_path),
                 "rootfs_distribution": config.rootfs_distribution,
                 "rootfs_profile": config.rootfs_profile,
+                "rootfs_config": str(config.source_path),
+                "architecture": config.architecture,
                 "base": str(rootfs_archive),
                 "rootfs": str(rootfs),
                 "image": str(temporary),

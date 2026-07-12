@@ -39,7 +39,6 @@ version: 1
 name: test
 distribution: {distribution}
 suite: {suite}
-architecture: {architecture}
 output:
   directory: out/dist
   prebuilt_directory: prebuilt

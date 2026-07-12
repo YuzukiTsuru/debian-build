@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,15 @@ def _add_config(parser: argparse.ArgumentParser) -> None:
         "--rootfs-profile",
         help="rootfs profile name from the selected device.yaml",
     )
+    parser.add_argument(
+        "--rootfs-config",
+        type=_path,
+        help="rootfs configuration path for a profile not listed by the device",
+    )
+    parser.add_argument(
+        "--architecture",
+        help="target architecture from the selected device.yaml",
+    )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -78,6 +88,15 @@ def parser() -> argparse.ArgumentParser:
     doctor.add_argument(
         "--rootfs-profile",
         help="rootfs profile name from the selected device.yaml",
+    )
+    doctor.add_argument(
+        "--rootfs-config",
+        type=_path,
+        help="rootfs configuration path for a profile not listed by the device",
+    )
+    doctor.add_argument(
+        "--architecture",
+        help="target architecture from the selected device.yaml",
     )
     doctor.add_argument(
         "--stage", choices=("bootstrap", "customize", "image", "all"), default="all"
@@ -183,6 +202,8 @@ def _load_config_argument(arguments: argparse.Namespace):
         arguments.config,
         rootfs_distribution=getattr(arguments, "rootfs_distribution", None),
         rootfs_profile=getattr(arguments, "rootfs_profile", None),
+        rootfs_config=getattr(arguments, "rootfs_config", None),
+        architecture=getattr(arguments, "architecture", None),
     )
 
 
@@ -306,10 +327,10 @@ def _select(prompt: str, options: list[str], *, default: int = 0) -> str:
 
 def _select_entries(
     prompt: str,
-    entries: list[tuple[str, str]],
+    entries: list[tuple[str, Any]],
     *,
     default: int = 0,
-) -> str:
+) -> Any:
     if not entries:
         raise BuilderError(f"no options available for {prompt}")
     print(prompt)
@@ -339,7 +360,23 @@ def _device_paths(root: Path = Path("devices")) -> list[Path]:
     return sorted(path / "device.yaml" for path in root.iterdir() if (path / "device.yaml").is_file())
 
 
-def _device_rootfs_choices(path: Path) -> tuple[str, list[tuple[str, list[tuple[str, str]]]]]:
+@dataclass(frozen=True)
+class _RootfsProfileChoice:
+    distribution: str
+    profile: str
+    config_path: Path | None = None
+    supported: bool = True
+
+
+@dataclass(frozen=True)
+class _RootfsDistributionChoice:
+    label: str
+    distribution: str
+    profiles: list[tuple[str, _RootfsProfileChoice]]
+    supported: bool = True
+
+
+def _device_rootfs_choices(path: Path) -> tuple[str, list[_RootfsDistributionChoice]]:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
@@ -347,44 +384,157 @@ def _device_rootfs_choices(path: Path) -> tuple[str, list[tuple[str, list[tuple[
     rootfs = data.get("rootfs") or {}
     if not isinstance(rootfs, dict) or not rootfs:
         raise BuilderError(f"device has no rootfs profiles: {path}")
-    choices: list[tuple[str, list[tuple[str, str]]]] = []
+    choices: list[_RootfsDistributionChoice] = []
     color_enabled = should_color(sys.stdout)
+    root = _device_repo_root(path)
+    supported_paths: set[Path] = set()
+    distribution_entries: dict[str, list[tuple[str, _RootfsProfileChoice]]] = {}
     for distribution, details in rootfs.items():
         if not isinstance(details, dict):
             continue
         profiles = details.get("profiles") or {}
         if not isinstance(profiles, dict):
             profiles = {}
-        entries: list[tuple[str, str]] = []
+        entries: list[tuple[str, _RootfsProfileChoice]] = []
         for profile, raw_path in profiles.items():
             label = str(profile)
-            reason = _rootfs_profile_issue(path, str(distribution), str(raw_path))
+            config_path = _rootfs_config_path(path, str(raw_path))
+            supported_paths.add(config_path)
+            reason = _rootfs_profile_issue(path, str(distribution), config_path)
             if reason:
                 label = colorize(f"{label} ({reason})", "red", enabled=color_enabled)
-            entries.append((label, str(profile)))
+            entries.append(
+                (
+                    label,
+                    _RootfsProfileChoice(
+                        distribution=str(distribution),
+                        profile=str(profile),
+                        config_path=config_path,
+                        supported=True,
+                    ),
+                )
+            )
         if entries:
-            choices.append((str(distribution), entries))
+            distribution_entries[str(distribution)] = entries
+            choices.append(
+                _RootfsDistributionChoice(
+                    label=str(distribution),
+                    distribution=str(distribution),
+                    profiles=entries,
+                    supported=True,
+                )
+            )
+    for config_path in _discover_rootfs_configs(root):
+        if config_path in supported_paths:
+            continue
+        distribution, profile, reason = _rootfs_config_metadata(path, config_path)
+        if not distribution or not profile:
+            continue
+        label = f"{profile} ({_display_path(config_path, root)}, unsupported"
+        if reason:
+            label += f", {reason}"
+        label += ")"
+        label = colorize(label, "red", enabled=color_enabled)
+        choice = _RootfsProfileChoice(
+            distribution=distribution,
+            profile=profile,
+            config_path=config_path,
+            supported=False,
+        )
+        entries = distribution_entries.setdefault(distribution, [])
+        entries.append((label, choice))
+        if not any(item.distribution == distribution for item in choices):
+            choices.append(
+                _RootfsDistributionChoice(
+                    label=colorize(
+                        f"{distribution} (unsupported)",
+                        "red",
+                        enabled=color_enabled,
+                    ),
+                    distribution=distribution,
+                    profiles=entries,
+                    supported=False,
+                )
+            )
     if not choices:
         raise BuilderError(f"device has no rootfs profiles: {path}")
-    return choices[0][0], choices
+    return choices[0].distribution, choices
 
 
-def _rootfs_profile_issue(device: Path, distribution: str, raw_path: str) -> str | None:
-    root = device.parent.parent.parent if device.parent.parent.name == "devices" else device.parent
-    path = (root / raw_path).resolve()
+def _device_repo_root(device: Path) -> Path:
+    return device.parent.parent.parent if device.parent.parent.name == "devices" else device.parent
+
+
+def _rootfs_config_path(device: Path, raw_path: str) -> Path:
+    root = _device_repo_root(device)
+    path = Path(raw_path).expanduser()
+    if path.is_absolute():
+        return path.resolve()
+    candidate = (root / path).resolve()
+    if candidate.exists():
+        return candidate
+    return (device.parent / path).resolve()
+
+
+def _discover_rootfs_configs(root: Path) -> list[Path]:
+    config_root = root / "configs"
+    if not config_root.is_dir():
+        return []
+    return sorted(path.resolve() for path in config_root.glob("*/*/*.yaml") if path.is_file())
+
+
+def _rootfs_profile_issue(device: Path, distribution: str, path: Path) -> str | None:
     if not path.is_file():
         return "missing"
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        device_data = yaml.safe_load(device.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError:
         return "invalid"
     if data.get("distribution") != distribution:
         return "distribution mismatch"
-    architectures = device_data.get("architectures") or []
-    if data.get("architecture") not in architectures:
-        return "arch mismatch"
     return None
+
+
+def _rootfs_config_metadata(
+    device: Path,
+    config_path: Path,
+) -> tuple[str | None, str | None, str | None]:
+    distribution = _path_distribution(config_path)
+    profile = _profile_name(config_path)
+    reason: str | None = None
+    try:
+        data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError:
+        return distribution, profile, "invalid"
+    if not isinstance(data, dict):
+        return distribution, profile, "invalid"
+    config_distribution = data.get("distribution")
+    if isinstance(config_distribution, str) and config_distribution:
+        distribution = config_distribution
+    if distribution is None:
+        return None, profile, "invalid"
+    return distribution, profile, reason
+
+
+def _path_distribution(path: Path) -> str | None:
+    parts = path.parts
+    if "configs" not in parts:
+        return None
+    index = parts.index("configs")
+    if index + 1 >= len(parts):
+        return None
+    return parts[index + 1]
+
+
+def _profile_name(path: Path) -> str:
+    return path.stem
+
+
+def _display_path(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _interactive_argv() -> list[str]:
@@ -392,24 +542,36 @@ def _interactive_argv() -> list[str]:
     labels = [path.parent.name for path in devices]
     device_label = _select("Select device:", labels)
     device = devices[labels.index(device_label)]
-    default_distribution, distributions = _device_rootfs_choices(device)
-    distribution_names = [name for name, _profiles in distributions]
-    distribution = _select(
-        "Select rootfs distribution:",
-        distribution_names,
-        default=distribution_names.index(default_distribution),
-    )
-    _, profiles = distributions[distribution_names.index(distribution)]
     device_data = yaml.safe_load(device.read_text(encoding="utf-8")) or {}
-    default_profile = (
-        (device_data.get("rootfs") or {}).get(distribution, {}).get("default")
-        or profiles[0][1]
+    architectures = device_data.get("architectures") or []
+    architecture = (
+        _select("Select architecture:", [str(item) for item in architectures])
+        if len(architectures) > 1
+        else str(architectures[0]) if architectures else None
     )
-    profile_values = [value for _label, value in profiles]
+    default_distribution, distributions = _device_rootfs_choices(device)
+    distribution = _select_entries(
+        "Select rootfs distribution:",
+        [(choice.label, choice) for choice in distributions],
+        default=next(
+            (
+                index
+                for index, choice in enumerate(distributions)
+                if choice.distribution == default_distribution
+            ),
+            0,
+        ),
+    )
+    profiles = distribution.profiles
+    default_profile = (
+        (device_data.get("rootfs") or {}).get(distribution.distribution, {}).get("default")
+        or profiles[0][1].profile
+    )
+    profile_names = [value.profile for _label, value in profiles]
     profile = _select_entries(
         "Select rootfs profile:",
         profiles,
-        default=profile_values.index(default_profile) if default_profile in profile_values else 0,
+        default=profile_names.index(default_profile) if default_profile in profile_names else 0,
     )
     command = _select(
         "Select action:",
@@ -420,17 +582,23 @@ def _interactive_argv() -> list[str]:
         "-c",
         str(device),
         "--rootfs-distribution",
-        distribution,
+        distribution.distribution,
         "--rootfs-profile",
-        profile,
+        profile.profile,
     ]
+    if architecture:
+        result.extend(["--architecture", architecture])
+    if not profile.supported and profile.config_path is not None:
+        result.extend(["--rootfs-config", str(profile.config_path)])
     if command in {"bootstrap", "build"} and _yes_no("Replace existing outputs with --force?"):
         result.append("--force")
     if command == "customize":
         config = load_config(
             device,
-            rootfs_distribution=distribution,
-            rootfs_profile=profile,
+            rootfs_distribution=distribution.distribution,
+            rootfs_profile=profile.profile,
+            rootfs_config=profile.config_path if not profile.supported else None,
+            architecture=architecture,
         )
         base = input(f"Base archive [{config.artifact_path('base')}]: ").strip()
         result.extend(["--base", base or str(config.artifact_path("base"))])
@@ -439,8 +607,10 @@ def _interactive_argv() -> list[str]:
     if command == "image":
         config = load_config(
             device,
-            rootfs_distribution=distribution,
-            rootfs_profile=profile,
+            rootfs_distribution=distribution.distribution,
+            rootfs_profile=profile.profile,
+            rootfs_config=profile.config_path if not profile.supported else None,
+            architecture=architecture,
         )
         rootfs = input(f"Rootfs archive [{config.artifact_path('base')}]: ").strip()
         result.extend(["--rootfs", rootfs or str(config.artifact_path("base"))])

@@ -154,23 +154,77 @@ def chroot_run(
     )
 
 
-def _write_text(path: Path, value: str, mode: int = 0o644) -> None:
-    if path.is_symlink():
+def _normalize_rootfs_parts(parts: list[str]) -> list[str]:
+    result: list[str] = []
+    for part in parts:
+        if part in {"", ".", "/"}:
+            continue
+        if part == "..":
+            if not result:
+                raise BuilderError("refusing to write configuration through symlink escaping rootfs")
+            result.pop()
+            continue
+        result.append(part)
+    return result
+
+
+def _resolve_rootfs_write_path(rootfs: Path, path: Path) -> Path:
+    root = rootfs.resolve()
+    absolute = path.absolute() if not path.is_absolute() else path
+    try:
+        relative = absolute.relative_to(root)
+    except ValueError as exc:
+        raise BuilderError(f"configuration path is outside rootfs: {path}") from exc
+    remaining = _normalize_rootfs_parts(list(relative.parts))
+    resolved: list[str] = []
+    seen: set[tuple[str, ...]] = set()
+    while remaining:
+        part = remaining.pop(0)
+        current = root.joinpath(*resolved, part)
+        if current.is_symlink():
+            current_key = (*resolved, part)
+            if current_key in seen:
+                raise BuilderError(f"refusing to write through symlink loop: {current}")
+            seen.add(current_key)
+            target = os.readlink(current)
+            target_path = Path(target)
+            if target_path.is_absolute():
+                combined = list(target_path.parts[1:]) + remaining
+            else:
+                combined = resolved + list(target_path.parts) + remaining
+            remaining = _normalize_rootfs_parts(combined)
+            resolved = []
+            continue
+        resolved.append(part)
+    return root.joinpath(*resolved)
+
+
+def _write_text(
+    path: Path,
+    value: str,
+    mode: int = 0o644,
+    *,
+    rootfs: Path | None = None,
+) -> None:
+    target = path
+    if rootfs is not None:
+        target = _resolve_rootfs_write_path(rootfs, path)
+    elif path.is_symlink():
         raise BuilderError(f"refusing to write configuration through symlink: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(value, encoding="utf-8")
-    os.chmod(path, mode)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(value, encoding="utf-8")
+    os.chmod(target, mode)
 
 
 def configure_static_files(rootfs: Path, config: BuildConfig) -> None:
     system = config.system
     if system.hostname:
-        _write_text(rootfs / "etc/hostname", system.hostname + "\n")
+        _write_text(rootfs / "etc/hostname", system.hostname + "\n", rootfs=rootfs)
         hosts_path = rootfs / "etc/hosts"
         current = hosts_path.read_text(encoding="utf-8", errors="replace") if hosts_path.exists() else ""
         lines = [line for line in current.splitlines() if not line.startswith("127.0.1.1")]
         lines.append(f"127.0.1.1\t{system.hostname}")
-        _write_text(hosts_path, "\n".join(lines).rstrip() + "\n")
+        _write_text(hosts_path, "\n".join(lines).rstrip() + "\n", rootfs=rootfs)
     if system.timezone:
         zone = rootfs / "usr/share/zoneinfo" / system.timezone
         if not zone.is_file():
@@ -181,9 +235,9 @@ def configure_static_files(rootfs: Path, config: BuildConfig) -> None:
         if localtime.exists() or localtime.is_symlink():
             localtime.unlink()
         os.symlink(f"../usr/share/zoneinfo/{system.timezone}", localtime)
-        _write_text(rootfs / "etc/timezone", system.timezone + "\n")
+        _write_text(rootfs / "etc/timezone", system.timezone + "\n", rootfs=rootfs)
     if system.locale:
-        _write_text(rootfs / "etc/default/locale", f"LANG={system.locale}\n")
+        _write_text(rootfs / "etc/default/locale", f"LANG={system.locale}\n", rootfs=rootfs)
 
 
 def configure_packages(
@@ -269,7 +323,7 @@ def configure_packages(
                 lines.append(line)
         if not matched:
             lines.append(f"{wanted} UTF-8")
-        _write_text(locale_file, "\n".join(lines).rstrip() + "\n")
+        _write_text(locale_file, "\n".join(lines).rstrip() + "\n", rootfs=rootfs)
         chroot_run(rootfs, ["locale-gen", wanted], config=config, log=log)
 
 
@@ -474,7 +528,7 @@ def install_authorized_keys(
     os.chmod(ssh, 0o700)
     os.chown(ssh, uid, gid)
     keys = ssh / "authorized_keys"
-    _write_text(keys, "\n".join(user.authorized_keys).rstrip() + "\n", 0o600)
+    _write_text(keys, "\n".join(user.authorized_keys).rstrip() + "\n", 0o600, rootfs=rootfs)
     os.chown(keys, uid, gid)
 
 
@@ -563,6 +617,8 @@ def execute(job_path: Path) -> None:
         job["config"],
         rootfs_distribution=job.get("rootfs_distribution"),
         rootfs_profile=job.get("rootfs_profile"),
+        rootfs_config=job.get("rootfs_config"),
+        architecture=job.get("architecture"),
     )
     base = Path(job["base"])
     rootfs = Path(job["rootfs"])

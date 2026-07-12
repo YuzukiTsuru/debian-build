@@ -1,8 +1,7 @@
 version: 1
-name: tina-kde
+name: tina-xfce
 distribution: debian
 suite: trixie
-architecture: arm64
 components: [main, contrib, non-free, non-free-firmware]
 
 packages:
@@ -110,8 +109,8 @@ packages:
     - weston
     - xwayland
     - x11-apps
-    - task-kde-desktop
-    - sddm
+    - task-xfce-desktop
+    - lightdm
   additional: []
 
 apt:
@@ -141,7 +140,7 @@ hooks:
     - ../../../hooks/chroot/20-lichee-base.sh
     - ../../../hooks/chroot/90-finish.sh
   environment:
-    PRODUCT_NAME: tina-kde
+    PRODUCT_NAME: tina-xfce
 
 output:
   directory: ../../../out/dist
@@ -160,6 +159,6 @@ output:
     size: auto
     minimum_size: 512MiB
     free_space: 256MiB
-    label: tina-kde
+    label: tina-xfce
     block_size: 4096
     reserved_percent: 0
