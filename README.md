@@ -309,9 +309,9 @@ Chroot hooks 在目标架构环境中由 `/bin/sh` 按配置顺序执行。任�
 
 ## 输出、日志和缓存
 
-构建日志会实时打印到控制台，同时写入制品旁的 `*.build.log` 和 `out/logs/`。bootstrap
-阶段会额外 tail mmdebstrap 临时 rootfs 内的 `var/log/dpkg.log`，因此长时间的
-arm64 `dpkg --unpack/--configure` 也能看到包级进度。
+构建日志会实时打印到控制台，同时实时写入 `out/logs/`。构建完成后，同一份日志会复制到
+制品旁的 `*.build.log`。bootstrap 阶段会额外 tail mmdebstrap 临时 rootfs 内的
+`var/log/dpkg.log`，因此长时间的 arm64 `dpkg --unpack/--configure` 也能看到包级进度。
 
 CLI 自身的 warning/error/info 输出在支持 ANSI 的终端中会自动着色；写入文件的构建
 日志保持纯文本，方便归档、diff 和机器解析。设置 `NO_COLOR=1` 可关闭彩色输出。
@@ -361,7 +361,7 @@ output:
   directory: ../../../out/dist
   log_directory: ../../../out/logs
   performance_directory: ../../../out/perf
-  work_directory: ../../../.work/rootfs-builder
+  work_directory: ../../../out/work/rootfs-builder
   cache_directory: ../../../.cache/rootfs-builder
   format: tar.zst
   image:

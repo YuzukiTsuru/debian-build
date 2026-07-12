@@ -19,6 +19,26 @@ def sidecar_path(artifact: Path, kind: str) -> Path:
     return Path(f"{artifact}.{kind}")
 
 
+def artifact_log_path(config: BuildConfig, artifact: Path) -> Path:
+    artifact = artifact.resolve()
+    for base in (config.output.prebuilt_directory, config.output.directory):
+        try:
+            relative = artifact.relative_to(base.resolve())
+        except ValueError:
+            continue
+        return config.output.log_directory / ("-".join(relative.parts) + ".log")
+    return config.output.log_directory / f"{artifact.name}.log"
+
+
+def _copy_log(source: Path, target: Path) -> None:
+    if source.resolve() == target.resolve():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    shutil.copyfile(source, temporary)
+    os.replace(temporary, target)
+
+
 def _parse_control(data: bytes | None) -> list[dict[str, str]]:
     if not data:
         return []
@@ -135,11 +155,8 @@ def write_metadata(
             shutil.copyfile(log_path, temp)
             os.replace(temp, target)
             written.append(target)
-            config.output.log_directory.mkdir(parents=True, exist_ok=True)
-            log_target = config.output.log_directory / f"{artifact.name}.log"
-            log_temp = log_target.with_name(f".{log_target.name}.{os.getpid()}.tmp")
-            shutil.copyfile(log_path, log_temp)
-            os.replace(log_temp, log_target)
+            log_target = artifact_log_path(config, artifact)
+            _copy_log(log_path, log_target)
             written.append(log_target)
     except Exception:
         for path in written:

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 
 from builder.artifacts.archive import archive_format, validate_archive
@@ -17,7 +18,7 @@ from builder.core.errors import BuilderError
 from builder.inputs.hooks import hook_metadata
 from builder.runtime.host import require_host
 from builder.artifacts.filesystem_image import write_image_metadata
-from builder.artifacts.metadata import sidecar_path, verify_input_metadata, write_metadata
+from builder.artifacts.metadata import artifact_log_path, sidecar_path, verify_input_metadata, write_metadata
 from builder.inputs.overlay import resolve_layers
 from builder.artifacts.perf import write_performance
 from builder.core.workspace import remove_workspace
@@ -94,6 +95,8 @@ def customize(
     report_path = work / "worker-report.json"
     job_path = work / "worker-job.json"
     log_path = work / "customize.log"
+    live_log_path = artifact_log_path(config, artifact)
+    live_log_path.parent.mkdir(parents=True, exist_ok=True)
     job = {
         "operation": "customize",
         "config": str(config.entry_path or config.source_path),
@@ -126,8 +129,10 @@ def customize(
         str(job_path),
     ]
     try:
-        with log_path.open("w", encoding="utf-8") as raw_log:
-            log = TeeLog(raw_log)
+        with ExitStack() as stack:
+            raw_log = stack.enter_context(log_path.open("w", encoding="utf-8"))
+            live_log = stack.enter_context(live_log_path.open("w", encoding="utf-8"))
+            log = TeeLog(raw_log, live_log)
             log.write(f"rootfs-builder customize base={base}\n")
             write_build_context(
                 log,
@@ -141,7 +146,8 @@ def customize(
                     "rootfs": rootfs,
                     "job": job_path,
                     "report": report_path,
-                    "log_path": log_path,
+                    "work_log_path": log_path,
+                    "live_log_path": live_log_path,
                     "overlay_layers": [layer["name"] for layer in layers],
                     "pre_overlay_hooks": [item["path"] for item in hooks["pre_overlay"]],
                     "post_overlay_hooks": [item["path"] for item in hooks["post_overlay"]],
@@ -179,7 +185,7 @@ def customize(
                     "hooks": hooks,
                     "worker": report,
                 },
-                log_path=log_path,
+                log_path=live_log_path,
             )
         except Exception:
             artifact.unlink(missing_ok=True)
@@ -208,7 +214,7 @@ def customize(
                     source_archive=artifact,
                     image_details=report["image"],
                     started_at=started_at,
-                    log_path=log_path,
+                    log_path=live_log_path,
                 )
             except Exception:
                 image_artifact.unlink(missing_ok=True)

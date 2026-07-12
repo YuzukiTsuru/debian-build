@@ -21,20 +21,28 @@ _MMDEBSTRAP_TEMPDIR_RE = re.compile(r"^I: using (.+) as tempdir$")
 
 
 class TeeLog:
-    def __init__(self, log: IO[str], console: IO[str] | None = None) -> None:
-        self.log = log
+    def __init__(self, *logs: IO[str], console: IO[str] | None = None) -> None:
+        if not logs:
+            raise ValueError("TeeLog requires at least one log stream")
+        self.logs = logs
+        self.log = logs[0]
         self.console = console or sys.stderr
 
     def write(self, value: str) -> int:
-        written = self.log.write(value)
-        self.log.flush()
+        written = 0
+        for log in self.logs:
+            current = log.write(value)
+            log.flush()
+            if log is self.log:
+                written = current
         if self.console is not None:
             self.console.write(value)
             self.console.flush()
         return written
 
     def flush(self) -> None:
-        self.log.flush()
+        for log in self.logs:
+            log.flush()
         if self.console is not None:
             self.console.flush()
 

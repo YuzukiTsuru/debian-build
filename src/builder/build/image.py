@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from builder.core.config import BuildConfig
 from builder.core.errors import BuilderError
 from builder.runtime.host import require_host
 from builder.artifacts.filesystem_image import write_image_metadata
-from builder.artifacts.metadata import sidecar_path, verify_input_metadata
+from builder.artifacts.metadata import artifact_log_path, sidecar_path, verify_input_metadata
 from builder.artifacts.perf import write_performance
 from builder.core.workspace import remove_workspace
 from builder.utils.log import write_build_context
@@ -69,6 +70,8 @@ def build_image(
     temporary = work / f"result-{uuid.uuid4().hex}.img"
     report = work / "worker-report.json"
     log_path = work / "image.log"
+    live_log_path = artifact_log_path(config, image)
+    live_log_path.parent.mkdir(parents=True, exist_ok=True)
     job = work / "worker-job.json"
     job.write_text(
         json.dumps(
@@ -94,8 +97,10 @@ def build_image(
         "-m", "builder.runtime.worker", str(job),
     ]
     try:
-        with log_path.open("w", encoding="utf-8") as raw_log:
-            log = TeeLog(raw_log)
+        with ExitStack() as stack:
+            raw_log = stack.enter_context(log_path.open("w", encoding="utf-8"))
+            live_log = stack.enter_context(live_log_path.open("w", encoding="utf-8"))
+            log = TeeLog(raw_log, live_log)
             log.write(f"rootfs-builder image source={rootfs_archive}\n")
             write_build_context(
                 log,
@@ -109,7 +114,8 @@ def build_image(
                     "rootfs": rootfs,
                     "job": job,
                     "report": report,
-                    "log_path": log_path,
+                    "work_log_path": log_path,
+                    "live_log_path": live_log_path,
                     "allow_unverified_rootfs": allow_unverified,
                     "image_size": config.output.image.size or "auto",
                     "image_minimum_size": config.output.image.minimum_size,
@@ -132,7 +138,7 @@ def build_image(
                 source_archive=rootfs_archive,
                 image_details=details,
                 started_at=started_at,
-                log_path=log_path,
+                log_path=live_log_path,
             )
         except Exception:
             image.unlink(missing_ok=True)

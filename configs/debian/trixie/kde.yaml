@@ -148,7 +148,7 @@ output:
   performance_directory: ../../../out/perf
   format: tar.zst
   compression_level: 10
-  work_directory: ../../../.work/rootfs-builder
+  work_directory: ../../../out/work/rootfs-builder
   cache_directory: ../../../.cache/rootfs-builder
   use_cache: true
   keep_workdir_on_failure: false

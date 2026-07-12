@@ -14,7 +14,7 @@ from builder import __version__
 from builder.artifacts.archive import sha256_file
 from builder.core.command import run
 from builder.core.config import BuildConfig
-from builder.artifacts.metadata import sidecar_path
+from builder.artifacts.metadata import artifact_log_path, sidecar_path
 
 
 MIB = 1024**2
@@ -169,9 +169,10 @@ def write_image_metadata(
         temporary = sidecar.with_name(f".{sidecar.name}.{os.getpid()}.tmp")
         shutil.copyfile(log_path, temporary)
         os.replace(temporary, sidecar)
-        config.output.log_directory.mkdir(parents=True, exist_ok=True)
-        log_target = config.output.log_directory / f"{image.name}.log"
-        temporary = log_target.with_name(f".{log_target.name}.{os.getpid()}.tmp")
-        shutil.copyfile(log_path, temporary)
-        os.replace(temporary, log_target)
+        log_target = artifact_log_path(config, image)
+        if log_path.resolve() != log_target.resolve():
+            log_target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = log_target.with_name(f".{log_target.name}.{os.getpid()}.tmp")
+            shutil.copyfile(log_path, temporary)
+            os.replace(temporary, log_target)
     return manifest

@@ -221,7 +221,7 @@ class OutputConfig:
     performance_directory: Path
     format: str = "tar.zst"
     compression_level: int = 10
-    work_directory: Path = Path(".work/rootfs-builder")
+    work_directory: Path = Path("out/work/rootfs-builder")
     cache_directory: Path = Path(".cache/rootfs-builder")
     use_cache: bool = True
     keep_workdir_on_failure: bool = False
@@ -904,7 +904,7 @@ def _parse_output(value: Any, base: Path) -> OutputConfig:
         performance_directory=path_field("performance_directory", "../out/perf"),
         format=format_name,
         compression_level=level,
-        work_directory=path_field("work_directory", "../.work/rootfs-builder"),
+        work_directory=path_field("work_directory", "../out/work/rootfs-builder"),
         cache_directory=path_field("cache_directory", "../.cache/rootfs-builder"),
         use_cache=_boolean(data.get("use_cache", True), "output.use_cache"),
         keep_workdir_on_failure=_boolean(

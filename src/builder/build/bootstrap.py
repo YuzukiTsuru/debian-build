@@ -5,6 +5,7 @@ import os
 import tempfile
 import time
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from builder.core.command import TeeLog, run_pipeline
 from builder.core.config import BuildConfig
 from builder.core.errors import BuilderError
 from builder.runtime.host import require_host
-from builder.artifacts.metadata import sidecar_path, write_metadata
+from builder.artifacts.metadata import artifact_log_path, sidecar_path, write_metadata
 from builder.artifacts.perf import PerfRecorder, write_performance
 from builder.core.workspace import remove_workspace
 from builder.utils.log import write_build_context, write_log_kv, write_log_section
@@ -106,12 +107,16 @@ def bootstrap(
     work = Path(tempfile.mkdtemp(prefix="bootstrap-", dir=config.output.work_directory))
     temporary = _temporary_archive(work, config.output.format)
     log_path = work / "bootstrap.log"
+    live_log_path = artifact_log_path(config, artifact)
+    live_log_path.parent.mkdir(parents=True, exist_ok=True)
     cache_key = bootstrap_cache_key(config)
     cache_hit = False
     command = mmdebstrap_command(config)
     try:
-        with log_path.open("w", encoding="utf-8") as raw_log:
-            log = TeeLog(raw_log)
+        with ExitStack() as stack:
+            raw_log = stack.enter_context(log_path.open("w", encoding="utf-8"))
+            live_log = stack.enter_context(live_log_path.open("w", encoding="utf-8"))
+            log = TeeLog(raw_log, live_log)
             log.write(f"rootfs-builder bootstrap target={config.distribution}:{config.suite}:{config.architecture}\n")
             write_build_context(
                 log,
@@ -121,7 +126,8 @@ def bootstrap(
                     "artifact": artifact,
                     "temporary": temporary,
                     "work_directory": work,
-                    "log_path": log_path,
+                    "work_log_path": log_path,
+                    "live_log_path": live_log_path,
                     "cache_enabled": config.output.use_cache,
                     "cache_key": cache_key,
                     "compression": f"{config.output.format} level={config.output.compression_level}",
@@ -183,7 +189,7 @@ def bootstrap(
                     "command": command,
                     "performance": perf.report(),
                 },
-                log_path=log_path,
+                log_path=live_log_path,
             )
         except Exception:
             artifact.unlink(missing_ok=True)

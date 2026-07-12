@@ -20,6 +20,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.output.directory, root / "out/dist")
             self.assertEqual(config.output.log_directory, root / "out/logs")
             self.assertEqual(config.output.performance_directory, root / "out/perf")
+            self.assertEqual(config.output.work_directory, root / "out/work")
             self.assertEqual(
                 config.artifact_path("base"),
                 root / "prebuilt/debian/trixie/base/arm64/rootfs.tar.zst",

@@ -44,7 +44,7 @@ output:
   prebuilt_directory: prebuilt
   log_directory: out/logs
   performance_directory: out/perf
-  work_directory: work
+  work_directory: out/work
   cache_directory: cache
 {extra}
 """,

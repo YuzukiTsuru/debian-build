@@ -7,7 +7,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-from builder.core.command import run, run_pipeline
+from builder.core.command import TeeLog, run, run_pipeline
 
 
 class CommandTests(unittest.TestCase):
@@ -31,6 +31,18 @@ class CommandTests(unittest.TestCase):
         self.assertIn("<redacted>@proxy.example:3142", output)
         self.assertNotIn("secret-hash", output)
         self.assertNotIn("user:pass", output)
+
+    def test_tee_log_writes_all_log_streams(self) -> None:
+        first = io.StringIO()
+        second = io.StringIO()
+        console = io.StringIO()
+
+        log = TeeLog(first, second, console=console)
+        log.write("hello\n")
+
+        self.assertEqual(first.getvalue(), "hello\n")
+        self.assertEqual(second.getvalue(), "hello\n")
+        self.assertEqual(console.getvalue(), "hello\n")
 
     def test_pipeline_can_tail_mmdebstrap_dpkg_log(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
