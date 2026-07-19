@@ -1,0 +1,1198 @@
+= Debian/Ubuntu Rootfs 构建系统设计 =
+
+{| class="wikitable" style="width: 100%;"
+|-
+! 文档状态
+| 当前实现
+|-
+! 适用版本
+| rootfs-builder 0.1.0 及当前 main 分支
+|-
+! 目标发行版
+| Debian 13 Trixie、Ubuntu 24.04 Noble
+|-
+! 目标架构
+| arm64、riscv64
+|-
+! 主要读者
+| 构建系统维护者、设备适配开发者、构建与发布人员
+|}
+
+本文档描述本仓库中 <code>rootfs-builder</code> 的现有设计和实现边界。它是实现说明和运维参考，不是未来路线图。命令、配置字段和执行顺序均以当前 Python 实现为准。
+
+__TOC__
+
+== 1. 背景 ==
+
+rootfs-builder 面向嵌入式设备生成 Debian 家族的根文件系统。系统把发行版无关的构建机制、发行版 profile 和设备输入分开，使同一套构建框架能够组合以下目标：
+
+* Debian Trixie 或 Ubuntu Noble；
+* arm64 或 riscv64；
+* base、XFCE、GNOME、KDE 等 rootfs profile；
+* lichee 公共 overlay、固件、本地二进制包和设备私有 overlay。
+
+构建宿主无需通过 <code>sudo</code> 启动构建器。需要 root 权限的挂载和 chroot 操作在 Linux user namespace 中完成，由宿主预先配置的 subordinate UID/GID 映射提供权限。跨架构程序由宿主的 QEMU binfmt 处理。
+
+=== 1.1 设计目标 ===
+
+{| class="wikitable"
+|-
+! 目标
+! 设计响应
+|-
+| 无 sudo 构建
+| 使用 <code>mmdebstrap --mode=unshare</code> 和 <code>unshare</code> worker，不在构建器中提权或修改宿主设置。
+|-
+| 多发行版和多设备复用
+| rootfs profile 描述发行版内容，<code>device.yaml</code> 描述设备选择和硬件相关输入。
+|-
+| 输入可审计
+| 解析配置时拒绝未知字段和不安全路径；记录配置摘要、overlay、hook、固件和本地包元数据。
+|-
+| 产物可验证
+| 为压缩包和镜像生成 SHA-256、manifest、日志及性能报告；消费上游压缩包前验证 sidecar 和目标属性。
+|-
+| 构建失败不发布半成品
+| 在工作目录生成临时文件，校验成功后通过原子重命名发布；失败时清理或按配置保留工作目录。
+|-
+| 支持可复现构建
+| 支持 snapshot、<code>SOURCE_DATE_EPOCH</code>、稳定归档顺序、确定性文件系统 UUID 和内容寻址的 bootstrap 缓存。
+|-
+| 长任务可观测
+| 控制台和文件日志同步写入，长时间无输出时记录 heartbeat，并单独生成阶段耗时报告。
+|}
+
+=== 1.2 非目标和系统边界 ===
+
+本系统只负责生成可复用 rootfs 压缩包以及由其派生的 sparse ext4 文件系统镜像。以下内容不在职责范围内：
+
+* Linux 内核、设备树和内核模块的编译；
+* U-Boot、SPL 或其它 bootloader 的编译和安装；
+* GPT/MBR、启动分区、完整磁盘镜像和烧录包；
+* 宿主机依赖安装、binfmt 注册、AppArmor 或 sysctl 修改；
+* 静态 <code>/dev</code> 设备节点的制作；目标系统启动后由 devtmpfs/udev 提供设备节点；
+* 本地 <code>.deb</code> 的源码构建；仓库只消费已生成的二进制包。
+
+== 2. 总体架构 ==
+
+=== 2.1 上下文视图 ===
+
+<pre>
+设备定义 device.yaml ─┐
+rootfs profile YAML ───┼──> 配置加载与严格校验 ──> BuildConfig
+overlay / firmware ────┤                              │
+hooks / 本地 .deb ─────┘                              ▼
+                                              CLI 与构建编排
+                        ┌─────────────────────────────┼─────────────────────┐
+                        ▼                             ▼                     ▼
+             mmdebstrap bootstrap          namespace/chroot worker    独立镜像 worker
+                        │                             │                     │
+                        ▼                             ▼                     ▼
+                  base rootfs                   custom rootfs          sparse ext4
+                        └─────────────────────────────┴─────────────────────┘
+                                                      │
+                                                      ▼
+                                    manifest / sha256 / log / perf / inventory
+</pre>
+
+=== 2.2 源码分层 ===
+
+{| class="wikitable"
+|-
+! 层
+! 目录
+! 职责
+|-
+| 命令入口
+| <code>src/builder/cli.py</code>
+| 参数解析、交互选择、命令分发、输出摘要和统一错误出口。
+|-
+| 构建编排
+| <code>src/builder/build/</code>
+| 实现 bootstrap、customize、image 和完整 build 的宿主侧生命周期。
+|-
+| 核心模型
+| <code>src/builder/core/</code>
+| 配置解析、默认值、错误类型、子进程执行、流水线和工作目录清理。
+|-
+| 输入适配
+| <code>src/builder/inputs/</code>
+| 解析、校验并应用 overlay、firmware、hooks 和设备本地包。
+|-
+| 制品层
+| <code>src/builder/artifacts/</code>
+| 归档、缓存、元数据、性能报告和 sparse ext4 镜像。
+|-
+| 运行时
+| <code>src/builder/runtime/</code>
+| 宿主能力检查，以及 namespace 内执行文件系统修改的 worker。
+|-
+| 配置与设备
+| <code>configs/</code>、<code>devices/</code>
+| 保存发行版 profile、设备能力和设备私有文件。
+|-
+| 构建输入
+| <code>overlays/</code>、<code>packages/</code>、<code>hooks/</code>
+| 保存公共 overlay、二进制包源和公共 hook。
+|}
+
+=== 2.3 进程和权限模型 ===
+
+系统有宿主控制进程和隔离 worker 两类执行上下文：
+
+# CLI/宿主控制进程解析全部配置，验证本地输入和宿主能力，建立临时工作目录与实时日志。
+# bootstrap 直接启动 <code>mmdebstrap --mode=unshare</code>，其输出通过 zstd 或 xz 压缩流水线写入临时归档。
+# customize 启动带 user、mount 和 PID namespace 的 Python worker。worker 中映射当前用户为 namespace root，建立私有挂载并运行 chroot。
+# 独立 image 命令也使用 user 和 mount namespace worker，但只解包和生成 ext4，不进入定制流程。
+# worker 只写工作目录中的临时制品和 JSON report；宿主控制进程负责最终校验、sidecar 写入和原子发布。
+
+customize worker 的核心启动参数为：
+
+<syntaxhighlight lang="bash">
+unshare \
+  --user --map-auto --map-root-user \
+  --mount --pid --fork --kill-child \
+  --propagation=private \
+  python -m builder.runtime.worker WORKER_JOB.json
+</syntaxhighlight>
+
+image worker 不需要 PID namespace，但仍使用 user 和 mount namespace。构建器不会调用 <code>sudo</code>，也不会自动修复 user namespace、subuid/subgid 或 binfmt 设置。
+
+== 3. 仓库数据布局 ==
+
+<pre>
+configs/
+  debian/trixie/{base,xfce,gnome3,kde}.yaml
+  ubuntu/noble/{base,xfce,gnome3,kde}.yaml
+devices/
+  demo-arm64/device.yaml
+  demo-riscv64/device.yaml
+  DEVICE/overlays/
+  DEVICE/packages/
+hooks/
+  pre-overlay/
+  post-overlay/
+  chroot/
+overlays/lichee/{base,debug,firmware}/
+packages/
+  common/GROUP/ARCH/*.deb
+  DIST-SUITE/GROUP/ARCH/*.deb
+prebuilt/DIST/SUITE/PROFILE/ARCH/rootfs.tar.zst
+out/
+  dist/
+  logs/
+  perf/
+  work/rootfs-builder/
+.cache/rootfs-builder/
+</pre>
+
+<code>prebuilt/</code>、<code>out/</code> 和 <code>.cache/rootfs-builder/</code> 是生成目录，不由 Git 跟踪。<code>docs/lichee-debian</code> 是旧版 shell 构建系统的本地参考，不参与当前构建数据流。
+
+== 4. 配置系统 ==
+
+=== 4.1 两级配置模型 ===
+
+配置入口始终是设备定义 <code>devices/DEVICE/device.yaml</code>。它完成三项选择：
+
+* 设备支持哪些目标架构；
+* 设备支持哪些发行版和 profile，以及每个 profile 对应的 YAML 路径；
+* 设备要叠加哪些 overlay、firmware 和本地二进制包。
+
+rootfs profile 位于 <code>configs/DISTRIBUTION/SUITE/PROFILE.yaml</code>，描述发行版、suite、软件源、包集合、系统账户、服务、hooks、输出和镜像策略。目标架构不写在 profile 中，而是从设备支持列表选择后注入。
+
+<pre>
+device.yaml
+  + --rootfs-distribution
+  + --rootfs-profile
+  + --architecture
+          │
+          ├──选择──> rootfs profile YAML
+          │
+          └──合成──> 不可变 BuildConfig
+</pre>
+
+如果命令行没有指定值，则选择 <code>device.yaml</code> 中列出的第一个发行版、该发行版的 <code>default</code> profile 和第一个架构。<code>--rootfs-config</code> 可以选择未登记在设备支持列表中的 profile 文件；它仍必须声明与所选发行版一致的 <code>distribution</code>。
+
+=== 4.2 设备定义示例 ===
+
+<syntaxhighlight lang="yaml">
+version: 1
+name: demo-arm64
+architectures: [arm64]
+
+rootfs:
+  debian:
+    default: base
+    profiles:
+      base: configs/debian/trixie/base.yaml
+      xfce: configs/debian/trixie/xfce.yaml
+  ubuntu:
+    default: base
+    profiles:
+      base: configs/ubuntu/noble/base.yaml
+
+overlays:
+  layers:
+    - path: overlays/lichee/base
+      name: lichee-base
+    - path: overlays/lichee/debug
+      name: lichee-debug
+
+firmware:
+  path: overlays/lichee/firmware
+  wifi: [PACKAGE_AIC8800_SDIO_FIRMWARE]
+
+packages:
+  install_mode: install
+  device: []
+  refs:
+    - path: xserver/arm64/xserver-xorg-mesa-g57_*.deb
+      source: debian-bullseye
+      install: first-boot
+      priority: 1
+      category: xserver
+</syntaxhighlight>
+
+设备相对路径优先相对仓库输入根目录解析；若该候选不存在，再相对 <code>device.yaml</code> 所在目录解析。标准布局中的输入根目录是仓库根目录。
+
+=== 4.3 Rootfs profile 示例 ===
+
+<syntaxhighlight lang="yaml">
+version: 1
+name: tina
+distribution: debian
+suite: trixie
+components: [main, contrib, non-free, non-free-firmware]
+
+packages:
+  base: [ca-certificates, systemd-sysv]
+  additional: []
+
+apt:
+  retries: 3
+  keep_cache: false
+  extra_options:
+    - 'APT::Install-Recommends "false"'
+    - 'APT::Install-Suggests "false"'
+
+system:
+  hostname: tina
+  timezone: UTC
+  locale: C.UTF-8
+  services:
+    enable: [allwinner.service]
+
+output:
+  prebuilt_directory: ../../../prebuilt
+  directory: ../../../out/dist
+  log_directory: ../../../out/logs
+  performance_directory: ../../../out/perf
+  work_directory: ../../../out/work/rootfs-builder
+  cache_directory: ../../../.cache/rootfs-builder
+  format: tar.zst
+  image:
+    enabled: true
+    size: auto
+    minimum_size: 512MiB
+    free_space: 256MiB
+    label: tina-rootfs
+</syntaxhighlight>
+
+profile 中的相对路径以 profile YAML 所在目录为基准。配置加载后转换为不可变 dataclass；列表去重且保留首次出现顺序。未知字段、非法名字、非法包表达式、不支持的 suite/架构和不存在的输入目录会立即导致配置失败。
+
+=== 4.4 发行版默认值 ===
+
+{| class="wikitable"
+|-
+! 项目
+! Debian
+! Ubuntu
+|-
+| 默认及支持 suite
+| trixie
+| noble
+|-
+| 默认镜像
+| <code>https://deb.debian.org/debian</code>
+| <code>https://ports.ubuntu.com/ubuntu-ports</code>
+|-
+| 默认 components
+| <code>main</code>
+| <code>main, universe</code>
+|-
+| 默认 keyring
+| <code>/usr/share/keyrings/debian-archive-keyring.gpg</code>
+| <code>/usr/share/keyrings/ubuntu-archive-keyring.gpg</code>
+|-
+| 默认 snapshot
+| <code>snapshot.debian.org/archive/debian/</code>
+| <code>snapshot.ubuntu.com/ubuntu/</code>
+|}
+
+两种发行版共用相同构建引擎、配置模型和制品契约。发行版差异通过默认软件源、keyring、components 和 profile 包列表表达，而不是分叉构建代码。
+
+=== 4.5 配置字段分组 ===
+
+{| class="wikitable"
+|-
+! 分组
+! 作用
+! 关键约束
+|-
+| <code>snapshot</code>
+| 将软件源切换到指定时间点。
+| 时间接受 ISO-8601 或紧凑 UTC 格式；自定义 URL 必须是 HTTP(S)，可含 <code>{timestamp}</code>。
+|-
+| <code>apt</code>
+| 重试、代理、缓存保留及额外 APT 选项。
+| 代理注入宿主 bootstrap 和 chroot 环境；输出配置和日志会隐藏凭据。
+|-
+| <code>packages.base</code>
+| bootstrap 时由 mmdebstrap 安装。
+| 构建器总会额外确保 <code>apt</code> 存在。
+|-
+| <code>packages.additional</code>
+| customize 时在 chroot 中从仓库安装。
+| 安装前执行 <code>apt-get update</code>，使用 <code>--no-install-recommends</code>。
+|-
+| <code>system</code>
+| hostname、timezone、locale、组、用户和 systemd 服务。
+| 名称、ID、路径和服务名严格校验；同一服务不能同时启用和禁用。
+|-
+| <code>hooks</code>
+| pre-overlay、post-overlay、chroot hook 及附加环境变量。
+| 文件必须存在且为普通文件，按配置顺序执行。
+|-
+| <code>output</code>
+| 目录、格式、压缩、缓存、失败保留、时间戳和镜像策略。
+| 归档格式只支持 <code>tar.zst</code> 与 <code>tar.xz</code>。
+|}
+
+=== 4.6 有效配置和敏感信息 ===
+
+<code>validate --show-effective</code> 输出合成后的有效配置。制品旁的 <code>*.config.yaml</code> 使用同一数据模型，但会执行以下脱敏：
+
+* APT proxy URL 如果包含用户信息，将用户信息替换为 <code>&lt;redacted&gt;</code>；
+* 用户 <code>password_hash</code> 替换为 <code>&lt;redacted&gt;</code>；
+* 用户 <code>authorized_keys</code> 替换为占位值；
+* hook 内容不嵌入 manifest，只记录路径和 SHA-256；worker report 另记录执行阶段和耗时。
+
+配置输入摘要使用未脱敏的有效配置计算 SHA-256，但不会把未脱敏配置写入 sidecar。
+
+=== 4.7 JSON Schema 的现状 ===
+
+<code>schemas/config-v1.json</code> 和 <code>schemas/device-v1.json</code> 是早期的结构参考，不参与 CLI 运行时校验。当前 Python 解析器已使用 <code>rootfs</code>、<code>firmware.path</code>、package <code>source</code> 等结构，而现有 Schema 尚未完全同步。
+
+因此，当前配置契约的事实来源是 <code>builder.core.config</code> 的严格解析逻辑和仓库中的实际 YAML。维护配置时应以 <code>rootfs-builder validate</code> 结果为准，不能把现有 JSON Schema 当作完整或权威校验器。
+
+== 5. 命令接口 ==
+
+{| class="wikitable"
+|-
+! 命令
+! 输入
+! 行为和输出
+|-
+| <code>doctor</code>
+| 可选设备配置和目标阶段
+| 检查宿主命令、user namespace、keyring、binfmt 和镜像工具；支持文本或 JSON 输出。
+|-
+| <code>validate</code>
+| 设备定义、profile、发行版、架构
+| 加载严格配置，解析 overlay/hooks/firmware/本地包；可附加宿主检查或打印有效配置。
+|-
+| <code>bootstrap</code>
+| 有效配置
+| 使用 mmdebstrap 生成可复用 base rootfs 归档和 sidecar。
+|-
+| <code>customize</code>
+| base 归档和设备配置
+| 校验 base，应用全部设备定制，生成 custom rootfs，并可同时生成 ext4。
+|-
+| <code>image</code>
+| 已有 rootfs 归档
+| 校验输入并单独转换为 sparse ext4。
+|-
+| <code>build</code>
+| 有效配置
+| 顺序执行 bootstrap 和 customize；customize 消费本次生成的 base。
+|-
+| <code>inspect</code>
+| rootfs 归档
+| 校验归档并展示 manifest、os-release、包清单及 SHA-256，支持 JSON 输出。
+|}
+
+不带参数且标准输入和输出为终端时，CLI 进入交互选择。它扫描 <code>devices/</code> 和 <code>configs/</code>，标识设备未声明支持的 profile，但仍允许通过显式 rootfs config 选择。非交互环境必须提供子命令和参数。
+
+配置、宿主能力、归档和子命令错误通过 <code>BuilderError</code> 体系统一转化为非零退出码和简洁错误消息；<code>-v</code> 增加诊断日志。未被该体系包装的程序缺陷仍会保留 Python traceback，便于开发者定位。
+
+== 6. 构建流程 ==
+
+=== 6.1 完整 build ===
+
+<pre>
+load_config
+    │
+    ▼
+bootstrap(config)
+    │ 发布 base + sidecars
+    ▼
+customize(config, base)
+    │ 发布 custom + sidecars
+    ├──────────── 可选发布 ext4 + sidecars
+    ▼
+FullBuildResult(base, custom)
+</pre>
+
+<code>build</code> 只是显式组合，不隐藏额外阶段。bootstrap 成功而 customize 失败时，已经发布的 base 仍然保留；custom 及镜像不会发布半成品。
+
+=== 6.2 Bootstrap 阶段 ===
+
+bootstrap 的职责是生成与具体设备 overlay 和本地包无关、可分发复用的 base rootfs。
+
+# 计算默认输出路径或验证 <code>--output</code> 后缀，拒绝意外覆盖，除非使用 <code>--force</code>。
+# 根据目标阶段执行宿主能力检查。
+# 建立 <code>out/work/rootfs-builder/bootstrap-*</code> 临时目录和实时日志。
+# 根据有效输入计算 bootstrap cache key，并在启用缓存时获取该 key 的排他文件锁。
+# 缓存命中时验证缓存 SHA-256 并复制到临时归档。
+# 缓存未命中时运行 mmdebstrap，产生 tar 流，再由 zstd/xz 并行压缩到临时归档。
+# 校验归档成员、Debian 家族标志文件和展开规模；缓存新归档。
+# 原子发布归档，随后写 manifest、checksum、包清单、有效配置、日志和性能 sidecar。
+# 全部成功后删除工作目录；失败时根据 <code>keep_workdir_on_failure</code> 清理或保留。
+
+mmdebstrap 命令的主要契约为：
+
+<syntaxhighlight lang="bash">
+mmdebstrap \
+  --mode=unshare \
+  --format=tar \
+  --variant=VARIANT \
+  --architectures=ARCH \
+  --components=COMPONENTS \
+  --keyring=KEYRING \
+  --include=apt,BASE_PACKAGES \
+  SUITE - EFFECTIVE_MIRROR
+</syntaxhighlight>
+
+<code>apt</code> 被强制加入 base 包集合，因为后续 customize 依赖它安装仓库包并解析本地包依赖。snapshot 关闭 Valid-Until 检查时会向 mmdebstrap 追加对应 APT 选项。
+
+=== 6.3 Customize 宿主阶段 ===
+
+# 校验 base 的格式、归档结构、checksum 和 manifest。
+# 校验 manifest 中的 distribution、suite 和 architecture 与当前配置一致。
+# 解析 overlay 和 hooks 元数据，确定 custom 归档及可选 image 的发布路径。
+# 建立工作目录、空 rootfs、worker job JSON、worker report JSON 和临时输出路径。
+# 通过 <code>unshare</code> 启动 worker，并将 worker 标准输出同时写入控制台、工作日志和实时归档日志。
+# worker 成功返回后再次校验 custom 归档，读取 report，并原子发布归档。
+# 写 custom sidecar；如果启用镜像，再发布 worker 同时生成的镜像及其 sidecar。
+
+默认情况下，缺少 rootfs-builder manifest 或 checksum 的 base 会被拒绝。仅当调用者明确传入 <code>--allow-unverified-base</code> 时，可信第三方归档才可绕过 sidecar 缺失限制；归档本身的结构安全校验仍会执行。
+
+=== 6.4 Customize worker 阶段 ===
+
+worker 的执行顺序是稳定接口，后一步可观察前一步产生的文件系统状态：
+
+{| class="wikitable"
+|-
+! 顺序
+! 阶段
+! 主要行为
+|-
+| 1
+| archive extract
+| 使用数字 UID/GID、权限、xattr 和 ACL 解包 base；排除静态 <code>/dev/*</code>。
+|-
+| 2
+| mount setup
+| 将根挂载设为私有，挂载 proc，rbind dev/sys，将 sys 重新挂载为只读，并为 run/tmp 建立 tmpfs。
+|-
+| 3
+| resolver 与架构探测
+| 临时复制宿主 <code>/etc/resolv.conf</code>，在 chroot 中执行 <code>/bin/true</code> 验证目标二进制可运行。
+|-
+| 4
+| pre-overlay hooks
+| 在宿主 namespace 中执行，可在 overlay 前修改 rootfs。
+|-
+| 5
+| device overlay
+| 按声明顺序应用公共层，最后应用设备私有 overlay，记录覆盖冲突。
+|-
+| 6
+| firmware
+| 复制固件 overlay 的普通内容，并将选中的 Wi-Fi 固件映射到 <code>/lib/firmware</code>。
+|-
+| 7
+| post-overlay hooks
+| 在宿主 namespace 中执行，可处理 overlay/firmware 已生成的内容。
+|-
+| 8
+| system files
+| 设置 hostname、hosts、timezone、localtime 和 locale。
+|-
+| 9
+| packages
+| 安装仓库附加包；按 install action 安装、解包或暂存设备本地包。
+|-
+| 10
+| accounts
+| 创建组和用户，设置 UID/GID、shell、home、密码锁定状态和 authorized_keys。
+|-
+| 11
+| chroot hooks
+| 把 hook 临时复制到目标系统，在目标架构 chroot 中按顺序执行后删除。
+|-
+| 12
+| services
+| 在 chroot 中使用 <code>systemctl enable|disable</code> 配置 systemd unit。
+|-
+| 13
+| cleanup
+| 按配置处理 APT 缓存并清理临时状态，恢复 resolver，卸载所有临时挂载。
+|-
+| 14
+| archive pack
+| 以稳定路径顺序、数字 owner、xattr/ACL 和可选固定 mtime 生成 custom 归档。
+|-
+| 15
+| ext4 image（可选）
+| 直接从同一个已定制 rootfs 生成 sparse ext4，避免再次解包 custom 归档。
+|}
+
+任一阶段抛出异常或 hook/命令返回非零状态，worker 都会进入挂载清理，宿主不会发布临时输出。worker report 记录 overlay 冲突、hook、固件、本地包、镜像信息和性能事件。
+
+=== 6.5 独立 Image 阶段 ===
+
+独立 <code>image</code> 命令先执行归档安全与 sidecar 目标校验，再启动只含以下步骤的 worker：
+
+# 解包 rootfs 归档；
+# 估算或验证镜像大小；
+# 使用 <code>mke2fs -d</code> 直接从目录生成 ext4；
+# 使用 <code>e2fsck -f -n</code> 只读检查；
+# 返回镜像参数与性能 report；
+# 宿主原子发布镜像并生成 sidecar。
+
+<code>--allow-unverified-rootfs</code> 与 customize 的 bypass 语义相同，只允许受信任的第三方输入缺少 sidecar，不跳过归档安全校验。
+
+== 7. 输入子系统 ==
+
+=== 7.1 Overlay ===
+
+overlay 以目标 rootfs 的 <code>/</code> 为复制根。层按 <code>overlays.layers</code> 声明顺序应用，设备目录 <code>devices/DEVICE/overlays</code> 如果存在则作为最后一层。因此后应用层覆盖先应用层。
+
+每个层可以配置相对路径 exclude。解析阶段会遍历层并记录：
+
+* 层名、绝对路径、排除规则；
+* 参与复制的条目数；
+* 内容摘要；
+* 应用时覆盖了哪个既有条目。
+
+overlay 安全约束包括：
+
+* 拒绝包含 <code>..</code> 的排除路径和逃逸链接；
+* 拒绝 socket、FIFO、block/character device 等特殊文件；
+* 复制前检查目标路径所有父目录，拒绝通过符号链接逃逸 rootfs；
+* 允许 rootfs 内部安全的相对链接；
+* 避免把目录直接写到 merged-usr 的 <code>/lib -&gt; /usr/lib</code> 等链接上，overlay 应使用实际 <code>usr/lib</code> 路径。
+
+=== 7.2 Firmware ===
+
+firmware 输入采用 lichee 风格目录。<code>firmware.path</code> 必须包含 <code>wifi-firmware/</code>。配置加载器把 firmware 拆为一个普通 overlay 层和一个 Wi-Fi 选择计划：
+
+* 固件根目录中除 <code>wifi-firmware</code> 和旧版 <code>firmware.sh</code> 之外的内容形成名为 <code>firmware</code> 的 overlay 层，在 device overlay 阶段复制到 rootfs；
+* <code>firmware.wifi</code> 中的 selector 映射到已知 Wi-Fi 固件子目录；
+* 未显式列出 selector 但设置了 <code>firmware.path</code> 时，当前默认选择 <code>PACKAGE_AIC8800_SDIO_FIRMWARE</code>；
+* 选中目录的内容复制到 rootfs 的 <code>/lib/firmware</code>；
+* overlay 元数据记录固件层的来源和摘要，firmware report 记录 selector、复制文件数和内容摘要；
+* selector 必须符合 <code>PACKAGE_*_FIRMWARE</code> 形式，未知 selector 导致校验失败。
+
+=== 7.3 本地二进制包 ===
+
+共享包源的目录约定为：
+
+<pre>
+packages/common/GROUP/ARCH/*.deb
+packages/debian-bullseye/GROUP/ARCH/*.deb
+packages/debian-trixie/GROUP/ARCH/*.deb
+packages/ubuntu-noble/GROUP/ARCH/*.deb
+</pre>
+
+<code>packages.refs[].path</code> 相对 <code>packages/SOURCE/</code>，<code>source</code> 默认是 <code>common</code>。<code>packages.device</code> 相对 <code>devices/DEVICE/packages/</code>。模式必须是安全的相对 <code>.deb</code> 名称或 glob，禁止绝对路径、反斜杠、<code>..</code> 和递归 <code>**</code>。
+
+解析器通过 <code>dpkg-deb --field</code> 读取 Package、Version 和 Architecture，并计算 SHA-256。以下情况会拒绝构建：
+
+* glob 没有匹配任何文件；
+* 选中了非普通文件；
+* 包架构既不是目标架构也不是 <code>all</code>；
+* 同一 Debian package name 被选择多次；
+* source、category、priority 或 install action 非法。
+
+{| class="wikitable"
+|-
+! Install action
+! 执行位置
+! 语义
+|-
+| <code>install</code>
+| 构建期 chroot
+| 将包复制到临时 staging，执行 APT 安装并解析依赖及 maintainer scripts。
+|-
+| <code>unpack</code>
+| 构建期 chroot
+| 执行 <code>dpkg --unpack</code>，不保证依赖配置完成。
+|-
+| <code>first-boot</code>
+| 目标 rootfs
+| 只复制到 <code>/packages/first-boot/PRIORITY/</code>，供目标机首启逻辑消费。
+|-
+| <code>select</code>
+| 目标 rootfs
+| 只复制到 <code>/packages/select/</code>，供目标机或人工选择流程消费。
+|}
+
+设备级 <code>install_mode</code> 是未显式指定 action 时的默认值。字符串别名 <code>first_boot</code> 会规范化为 <code>first-boot</code>。
+
+=== 7.4 Hooks ===
+
+{| class="wikitable"
+|-
+! 类型
+! 执行上下文
+! 可观察状态
+|-
+| pre-overlay
+| 宿主 shell，namespace 内
+| 已解包的 base rootfs，overlay 尚未应用。
+|-
+| post-overlay
+| 宿主 shell，namespace 内
+| 已应用 overlay 和 firmware 的 rootfs。
+|-
+| chroot
+| 目标 rootfs 的 <code>/bin/sh</code>
+| 软件包、账户和静态系统配置均已完成。
+|}
+
+宿主 hook 至少接收以下环境变量：
+
+<syntaxhighlight lang="text">
+ROOTFS=/absolute/work/rootfs
+ROOTFS_DISTRIBUTION=debian|ubuntu
+ROOTFS_SUITE=trixie|noble
+ROOTFS_ARCHITECTURE=arm64|riscv64
+</syntaxhighlight>
+
+<code>hooks.environment</code> 会合并到 hook 和 chroot 环境。chroot 环境从空环境构造固定的 HOME、PATH、LANG、LC_ALL 和 DEBIAN_FRONTEND，并在配置代理时加入 HTTP(S) proxy。hook 按文件名/配置顺序执行，任一非零退出立即终止构建。
+
+== 8. 系统定制 ==
+
+=== 8.1 静态文件 ===
+
+* hostname 同时写入 <code>/etc/hostname</code> 和 <code>/etc/hosts</code> 的 <code>127.0.1.1</code> 项；
+* timezone 要求对应 zoneinfo 已由 profile 包提供，更新 <code>/etc/localtime</code> 和 <code>/etc/timezone</code>；
+* locale 写入 <code>/etc/default/locale</code>；
+* 写文件前解析 rootfs 内部符号链接，允许仍位于 rootfs 内的绝对/相对链接，拒绝逃逸、循环和越界目标。
+
+=== 8.2 账户 ===
+
+组和用户通过目标系统工具在 chroot 中创建。配置支持显式 UID/GID、主组、附加组、shell、home、system account、锁定状态、密码 hash 和 SSH authorized keys。
+
+配置层会校验账户名、数字 ID、组名格式和 shell/home 的绝对路径；组是否存在以及 shell 等目标系统条件由 chroot 中的账户工具判定，失败会终止构建。authorized_keys 写入用户 home 下的 <code>.ssh</code> 并设置相应属主和权限。默认用户为 locked，只有显式配置 password hash 和锁定策略时才改变认证状态。
+
+=== 8.3 Services ===
+
+服务配置在目标 chroot 内通过 <code>systemctl enable|disable UNIT</code> 修改离线 rootfs。配置加载时保证 enable 和 disable 集合不重叠，并校验 unit 名称，避免把任意参数传给 systemctl。
+
+=== 8.4 清理 ===
+
+定制结束时清理 apt lists、临时包 staging 和运行期临时文件。<code>apt.keep_cache</code> 决定是否保留下载缓存。临时 resolver 在离开上下文时恢复原文件、原符号链接和权限；所有挂载按创建顺序逆序 lazy unmount。
+
+== 9. 归档和镜像 ==
+
+=== 9.1 Rootfs 归档 ===
+
+支持格式为 <code>tar.zst</code> 和 <code>tar.xz</code>。归档保存数字 owner、权限、xattr 和 ACL，使用 POSIX tar 格式，并删除 pax 中的 atime/ctime。设置 <code>source_date_epoch</code> 时，所有成员 mtime 固定到该时间。
+
+归档验证采用流式读取，执行以下限制：
+
+* 后缀必须是受支持格式，文件必须存在；
+* 成员路径不得为绝对路径或包含 <code>..</code>；
+* 成员路径不得重复；
+* 成员不得穿越更早出现的符号链接；
+* symbolic link 和 hard link 不得逃逸 rootfs；
+* 成员总数不超过 2,000,000；
+* 声明展开大小不超过 256 GiB；
+* 必须包含 <code>var/lib/dpkg/status</code>；
+* 必须包含 <code>etc/os-release</code> 或 <code>usr/lib/os-release</code>。
+
+=== 9.2 Sparse ext4 ===
+
+镜像大小有固定和自动两种模式。自动模式按以下逻辑计算：
+
+<pre>
+used = du 显示的 rootfs 表观大小
+estimated = ceil(used * 1.20) + free_space
+size = max(minimum_size, estimated)，再向上对齐到 MiB
+</pre>
+
+固定 <code>size</code> 必须大于 rootfs 表观大小。镜像先由 <code>truncate</code> 创建稀疏文件，再执行 <code>mke2fs -d ROOTFS</code>。可配置 label、block size、reserved percent 和 UUID。
+
+未显式设置 UUID 时，系统根据 distribution、suite、architecture、device 和 label 使用 UUIDv5 生成稳定 UUID。设置 <code>source_date_epoch</code> 时，同时设置 <code>SOURCE_DATE_EPOCH</code> 和 <code>E2FSPROGS_FAKE_TIME</code>。生成后必须通过 <code>e2fsck -f -n</code>，否则删除临时镜像。
+
+=== 9.3 默认命名 ===
+
+{| class="wikitable"
+|-
+! 制品
+! 默认路径或名称
+|-
+| Base rootfs
+| <code>prebuilt/DIST/SUITE/PROFILE/ARCH/rootfs.FORMAT</code>
+|-
+| Custom rootfs
+| <code>out/dist/DEVICE-DIST-SUITE-PROFILE-ARCH-custom.FORMAT</code>
+|-
+| Custom image
+| 与 custom rootfs 同名，后缀为 <code>.img</code>
+|-
+| 独立 image
+| 默认由输入 rootfs 名称派生，输出到配置的 dist 目录
+|}
+
+== 10. 制品元数据和供应链校验 ==
+
+=== 10.1 Rootfs sidecars ===
+
+每个 bootstrap/customize 归档旁生成：
+
+{| class="wikitable"
+|-
+! 后缀
+! 内容
+|-
+| <code>.manifest.json</code>
+| 构建器版本、制品摘要和大小、目标、输入配置摘要、软件源、snapshot、包数量和阶段细节。
+|-
+| <code>.sha256</code>
+| 可供标准 checksum 工具使用的 SHA-256 行。
+|-
+| <code>.packages.txt</code>
+| 从 dpkg status 提取并排序的 package、version、architecture 清单。
+|-
+| <code>.config.yaml</code>
+| 合成并脱敏后的有效配置。
+|-
+| <code>.build.log</code>
+| 从阶段开始写入的完整纯文本构建日志。
+|-
+| <code>.perf.json</code>
+| 阶段总耗时和子阶段事件。
+|}
+
+镜像生成 <code>.manifest.json</code>、<code>.sha256</code>、<code>.build.log</code> 和 <code>.perf.json</code>。镜像 manifest 记录源归档文件名与 SHA-256、文件系统几何、表观/分配大小、label 和 UUID。
+
+日志还独立保存到 <code>out/logs/</code>，性能报告还独立保存到 <code>out/perf/</code>，便于制品被移动后仍可在构建工作区集中检索。
+
+=== 10.2 上游制品验证 ===
+
+customize 和 image 消费已有归档前执行两级验证：
+
+# 归档结构验证，防止路径穿越、链接逃逸、异常规模和非 Debian 家族输入；
+# sidecar 验证，比较实际 SHA-256、checksum 文件、manifest digest，以及 distribution、suite、architecture。
+
+允许 unverified 输入只豁免 sidecar 缺失，不豁免 checksum 不一致、manifest 不一致、目标不匹配或归档结构错误。
+
+=== 10.3 发布事务边界 ===
+
+大型内容始终先写入工作目录的唯一临时文件。只有 worker、格式校验和 report 校验全部成功后，宿主才通过 <code>os.replace</code> 发布目标文件。每个 sidecar 也先写同目录临时文件再替换，因此单个文件不会以部分写入状态出现。
+
+归档核心元数据由一个清理保护块写入：manifest、checksum、包清单、脱敏配置或 build log 写入失败时，会删除本次主归档和该次已写 sidecar。customize 的镜像 metadata 写入失败时，也会删除本次镜像和 custom 归档。
+
+整个 sidecar 集合和“custom 归档 + image”组合目前不是单一事务。性能报告在核心元数据之后写入，镜像移动和性能报告等较晚步骤失败时，可能保留已经发布的主归档或部分完整的 sidecar。发布流程必须把预期 sidecar 全部存在作为验收条件，不能仅以主文件存在判断成功。
+
+== 11. 缓存和可复现性 ==
+
+=== 11.1 Bootstrap 缓存 ===
+
+缓存只覆盖 bootstrap，因为该阶段成本高且不包含设备 overlay。缓存 key 是以下有效输入的规范 JSON SHA-256：
+
+* 构建器版本；
+* distribution、suite、architecture；
+* 有效 mirror、components 和 snapshot；
+* keyring 文件内容摘要；
+* mmdebstrap variant；
+* APT retries、proxy 和额外选项；
+* 实际 base 包集合；
+* 归档格式、压缩级别和 <code>source_date_epoch</code>。
+
+缓存归档和独立 checksum 存放在 <code>.cache/rootfs-builder/</code>。同 key 的并发构建使用 <code>flock</code> 串行访问。读取时 checksum 不匹配会删除损坏项并视为 miss；写入使用临时文件和原子替换。
+
+=== 11.2 可复现性边界 ===
+
+系统提供以下机制降低非确定性：
+
+* snapshot 固定仓库内容时间点；
+* source date epoch 固定归档成员和 ext4 工具时间；
+* tar 按名称排序并移除 atime/ctime；
+* ext4 UUID 默认按目标配置确定性生成；
+* manifest 记录软件源、配置摘要、命令和输入摘要。
+
+如果不使用 snapshot，在线软件源内容会随时间变化；如果包 maintainer scripts 写入随机或当前时间数据，单靠 source date epoch 也不能保证 bit-for-bit 一致。因此系统提供可复现能力和审计信息，但不宣称所有 profile 默认即可得到完全相同字节流。
+
+== 12. 日志和性能观测 ==
+
+=== 12.1 日志 ===
+
+bootstrap、customize 和 image 在阶段开始时创建实时日志。<code>TeeLog</code> 将同一文本同步写到：
+
+* 当前终端；
+* 工作目录阶段日志；
+* <code>out/logs/</code> 中的稳定日志路径。
+
+成功后日志复制为制品的 <code>.build.log</code>。日志包含有效目标、工作路径、输入摘要、命令、阶段标题和子进程合并输出。已识别的密码参数、APT proxy 凭据、用户密码 hash 和 SSH key 会在对应日志或有效配置中脱敏，文件日志不含 ANSI 颜色。
+
+mmdebstrap 输出其临时目录后，构建器会并行 tail 该目录的 <code>var/log/dpkg.log</code>，使长时间包安装仍有进度。子进程 60 秒没有输出时写 heartbeat，包含阶段、总运行时间、空闲时间，以及适用时当前输出大小。
+
+=== 12.2 性能事件 ===
+
+性能 report 使用 monotonic clock，事件包含名称、秒数和 <code>ok/failed</code> 状态。主要事件包括：
+
+* bootstrap cache lookup、mmdebstrap install；
+* archive extract、pre/post overlay hooks、device overlay、firmware；
+* apt update、仓库包安装、设备包安装或暂存；
+* system file、account、chroot hook、service 和 cleanup；
+* archive pack、ext4 image。
+
+性能数据既进入 manifest/worker report，也写入独立 <code>*.perf.json</code>，便于版本间回归比较。
+
+== 13. 宿主环境 ==
+
+=== 13.1 必要能力 ===
+
+{| class="wikitable"
+|-
+! 类别
+! 工具或条件
+|-
+| 基础
+| Linux、tar、unshare、mount、umount、chroot
+|-
+| Bootstrap
+| mmdebstrap、发行版 archive keyring、zstd 或 xz
+|-
+| User namespace
+| 当前用户在 <code>/etc/subuid</code> 和 <code>/etc/subgid</code> 中有可用映射范围
+|-
+| 跨架构
+| qemu-user-static 和已启用的 qemu-aarch64/qemu-riscv64 binfmt
+|-
+| 本地包
+| dpkg-deb
+|-
+| Ext4
+| truncate、mke2fs、e2fsck
+|}
+
+<code>doctor --stage</code> 按实际阶段裁剪检查。例如仅 bootstrap 不要求 e2fsprogs，仅 image 不要求 mmdebstrap。跨架构 customize 不只检查 binfmt 注册文件，worker 还会在真实 chroot 中执行目标 <code>/bin/true</code>。
+
+=== 13.2 Ubuntu 24.04 AppArmor ===
+
+Ubuntu Noble 宿主可能限制未受约束程序创建 user namespace。构建器只报告失败和建议，不自动修改系统策略。专用构建机应使用明确的 AppArmor 配置；临时 sysctl 放开只适用于受控开发或 CI 环境。
+
+=== 13.3 并发 ===
+
+不同构建使用唯一工作目录，可以并行运行。相同 bootstrap cache key 通过文件锁串行化缓存填充。最终输出路径本身没有长期构建锁；两个任务不应同时发布到同一个显式输出路径，发布系统应为并发任务分配唯一目标名称。
+
+== 14. 安全设计 ==
+
+=== 14.1 信任边界 ===
+
+{| class="wikitable"
+|-
+! 输入
+! 默认信任和控制
+|-
+| 在线发行版仓库
+| 由配置的 keyring 验证；snapshot 可固定时间点。
+|-
+| Base/rootfs 归档
+| 结构校验和 sidecar 校验；第三方输入必须显式 bypass sidecar 要求。
+|-
+| Overlay/firmware
+| 当作构建输入处理，校验路径、文件类型和符号链接边界。
+|-
+| 本地 <code>.deb</code>
+| 记录字段和摘要，但 install/unpack 会执行包脚本；必须来自可信包源。
+|-
+| Hooks
+| 可任意修改 rootfs 并执行命令；必须视为可信代码，manifest 记录其摘要。
+|-
+| 生成制品
+| 通过临时路径、校验、checksum 和原子替换发布。
+|}
+
+=== 14.2 Rootless 的含义 ===
+
+rootless 降低了直接使用宿主 root 的风险，但不是对恶意输入的完整沙箱：
+
+* worker 在 user namespace 内拥有映射后的 root 权限，可挂载并 chroot；
+* <code>/dev</code> 和只读 <code>/sys</code> 从宿主 bind 到 chroot，<code>/proc</code>、<code>/run</code> 和 <code>/tmp</code> 为临时挂载；
+* hook 和包 maintainer scripts 能访问构建时提供的网络和 namespace 资源；
+* user namespace 与内核共享同一内核，仍需可信宿主内核和及时安全更新。
+
+因此构建任务应运行在专用构建用户或隔离 CI/VM 中，并只消费可信 hooks、overlay 和本地包。
+
+=== 14.3 路径安全 ===
+
+系统在配置、overlay、归档和 rootfs 写入四个层次验证路径：
+
+# 配置拒绝绝对 package pattern、<code>..</code>、反斜杠和递归 glob；
+# overlay 预扫描链接与特殊文件，应用时检查目标父路径；
+# 归档流拒绝绝对成员、重复成员、逃逸 link 和先前 symlink 穿越；
+# 写系统文件时解析 rootfs 内的 link 链并拒绝越界或循环。
+
+这些检查的目标是保证所有构建期文件写入仍落在工作 rootfs 内。
+
+== 15. 失败处理和恢复 ==
+
+{| class="wikitable"
+|-
+! 故障
+! 行为
+! 排查入口
+|-
+| 配置或本地输入非法
+| 在建立 worker 前失败，不产生制品。
+| <code>validate --show-effective</code>、<code>validate --check-host</code>
+|-
+| 宿主能力缺失
+| 对所选阶段给出缺失工具或修复建议。
+| <code>doctor --stage ...</code>
+|-
+| mmdebstrap/压缩失败
+| 删除临时输出，错误包含流水线返回码和末尾日志。
+| <code>out/logs/</code>、mmdebstrap dpkg log
+|-
+| hook、APT、dpkg 或 chroot 失败
+| worker 清理挂载后退出，宿主不发布 custom 制品。
+| 实时构建日志、保留的 worker job/report/rootfs
+|-
+| 归档或镜像校验失败
+| 删除临时制品，不生成 sidecar。
+| archive/image 阶段日志
+|-
+| sidecar 写入失败
+| 核心归档 metadata 失败会回滚本次归档；较晚的 perf 或镜像步骤失败可能留下已发布归档，发布验收必须检查 sidecar 集合。
+| 文件系统空间、权限、日志和 sidecar 完整性
+|-
+| 缓存 checksum 错误
+| 删除损坏缓存并重新 bootstrap。
+| bootstrap cache 日志
+|}
+
+默认失败会删除工作目录。调试复杂 worker 问题时可设置 <code>output.keep_workdir_on_failure: true</code>，失败日志会给出保留路径。问题定位完成后应人工清理其中的 rootfs、包和可能的敏感配置。
+
+== 16. 运维流程 ==
+
+=== 16.1 初次准备 ===
+
+<syntaxhighlight lang="bash">
+bash scripts/install-host-deps.sh
+make install
+.venv/bin/rootfs-builder doctor \
+  -c devices/demo-arm64/device.yaml \
+  --stage all
+.venv/bin/rootfs-builder validate \
+  -c devices/demo-arm64/device.yaml \
+  --check-host
+</syntaxhighlight>
+
+=== 16.2 完整构建 ===
+
+<syntaxhighlight lang="bash">
+.venv/bin/rootfs-builder -v build \
+  -c devices/demo-arm64/device.yaml \
+  --rootfs-distribution debian \
+  --rootfs-profile base
+</syntaxhighlight>
+
+Ubuntu 与 riscv64 使用相同接口，只改变设备、发行版/profile 和架构选择：
+
+<syntaxhighlight lang="bash">
+.venv/bin/rootfs-builder -v build \
+  -c devices/demo-riscv64/device.yaml \
+  --rootfs-distribution ubuntu \
+  --rootfs-profile base \
+  --architecture riscv64
+</syntaxhighlight>
+
+=== 16.3 分阶段构建 ===
+
+<syntaxhighlight lang="bash">
+# 只生成或刷新 base
+.venv/bin/rootfs-builder -v bootstrap \
+  -c devices/demo-arm64/device.yaml \
+  --rootfs-distribution debian \
+  --rootfs-profile base \
+  --force
+
+# 基于已发布 base 定制
+.venv/bin/rootfs-builder -v customize \
+  -c devices/demo-arm64/device.yaml \
+  --rootfs-distribution debian \
+  --rootfs-profile base \
+  --base prebuilt/debian/trixie/base/arm64/rootfs.tar.zst \
+  --force
+
+# 只转换镜像
+.venv/bin/rootfs-builder -v image \
+  -c devices/demo-arm64/device.yaml \
+  --rootfs-distribution debian \
+  --rootfs-profile base \
+  --rootfs prebuilt/debian/trixie/base/arm64/rootfs.tar.zst \
+  --output out/dist/debian-base.img \
+  --force
+</syntaxhighlight>
+
+=== 16.4 发布验收 ===
+
+发布流程至少应验证：
+
+# 主制品与对应 checksum、manifest、build log 和 perf report 同时存在；
+# 使用 checksum 工具重新计算 SHA-256；
+# 使用 <code>rootfs-builder inspect</code> 检查目标发行版、suite、架构、os-release 和包数量；
+# 对 ext4 运行只读 <code>e2fsck</code>，并记录 sparse 分配大小；
+# 对关键设备 profile 执行目标板启动、网络、存储、服务和固件冒烟测试。
+
+<syntaxhighlight lang="bash">
+.venv/bin/rootfs-builder inspect \
+  prebuilt/debian/trixie/base/arm64/rootfs.tar.zst
+</syntaxhighlight>
+
+== 17. 测试策略 ==
+
+=== 17.1 自动化测试 ===
+
+<code>make test</code> 运行 Python unittest discovery。现有测试覆盖：
+
+* 设备/profile 配置选择、默认值、snapshot、大小解析和非法字段；
+* CLI 参数、交互选择和错误处理；
+* 命令执行、流水线、日志和 heartbeat；
+* bootstrap 命令构造与缓存行为；
+* overlay 冲突、特殊文件和符号链接逃逸；
+* 本地包解析、架构和重复包校验；
+* 归档路径、链接、os-release 和包清单解析；
+* manifest、checksum、配置脱敏和输入目标校验；
+* sparse ext4 大小、label、UUID 和 fsck；
+* worker 在 rootfs 内写入符号链接以及拒绝越界写入；
+* 性能 report 的事件和 sidecar 写入。
+
+=== 17.2 集成测试 ===
+
+真实本地包安装需要可执行目标 rootfs、user namespace 和 binfmt，因此默认单元测试不运行。提供已有 base 后执行：
+
+<syntaxhighlight lang="bash">
+make test-integration \
+  ROOTFS=prebuilt/debian/trixie/base/arm64/rootfs.tar.zst
+</syntaxhighlight>
+
+该测试进入真实 customize/chroot 路径，验证本地 <code>.deb</code> 安装结果和性能事件。正式发布还应在支持的目标板或等价虚拟环境中进行启动验收，因为 rootfs-builder 不测试内核、bootloader 和硬件驱动的组合。
+
+=== 17.3 新能力的测试要求 ===
+
+* 新配置字段必须增加有效、缺省、类型错误、未知值和路径安全测试；
+* 新输入层必须记录可审计摘要，并测试失败不发布制品；
+* 调整 worker 顺序必须增加能够证明前后依赖的集成测试；
+* 修改归档或 overlay 逻辑必须加入路径穿越和符号链接回归测试；
+* 修改制品格式必须同步更新 manifest、inspect、checksum 和兼容性测试；
+* 新发行版或架构必须补 defaults、profile、doctor/binfmt 检查和至少一次真实 bootstrap/customize 验证。
+
+== 18. 扩展指南 ==
+
+=== 18.1 新增设备 ===
+
+# 新建 <code>devices/DEVICE/device.yaml</code>；
+# 声明支持架构和 rootfs profile 映射；
+# 添加设备私有 overlay 和 packages；
+# 只引用确实需要的公共 overlay、固件 selector 和本地包；
+# 运行 validate、目标阶段 doctor、完整 build 和目标板冒烟测试。
+
+设备差异应优先放在设备定义和设备私有目录，不应复制发行版 profile。多个设备共享的内容应提升到公共 overlay 或 package source。
+
+=== 18.2 新增 Profile ===
+
+# 在对应 distribution/suite 下新增 YAML；
+# 复用相同输出目录策略，定义 base/additional 包和系统设置；
+# 在支持该 profile 的设备 <code>rootfs</code> 映射中登记；
+# 为桌面或大型 profile 单独 bootstrap，避免把设备定制混入 base；
+# 记录 profile 的关键软件集合和 display manager/service 差异。
+
+=== 18.3 新增发行版或 Suite ===
+
+这不是纯配置操作。需要同时更新发行版 defaults、suite 白名单、snapshot URL、keyring/宿主依赖、profile、Schema 参考、测试和文档。只有当 mmdebstrap、目标包仓库和跨架构 chroot 全链路通过后，才能声明支持。
+
+=== 18.4 新增架构 ===
+
+需要更新支持架构列表、宿主架构别名、binfmt 检查映射、设备声明、本地包目录和测试。新架构必须能由 mmdebstrap bootstrap，并能在 worker 中通过目标 <code>/bin/true</code> 探测。
+
+== 19. 当前限制和已知风险 ==
+
+* 只支持 Linux 宿主、Debian Trixie、Ubuntu Noble、arm64 和 riscv64；
+* JSON Schema 未完全同步当前运行时配置模型；
+* rootless namespace 依赖宿主安全策略，部分发行版默认配置可能禁止；
+* 同一最终输出路径没有跨进程长期锁，CI 必须避免并发发布冲突；
+* <code>first-boot</code> 和 <code>select</code> 只暂存包，实际消费依赖目标系统提供相应逻辑；
+* 从旧 lichee Debian 复制的部分本地包属于 bullseye，和 Trixie/Noble 的 ABI 或依赖兼容性必须逐包验证；
+* hooks 和本地包 maintainer scripts 是受信任代码，rootless 不能把恶意构建输入变成安全输入；
+* source date epoch 和 snapshot 能改善可复现性，但第三方脚本仍可能引入时间或随机数据；
+* sparse ext4 是单文件系统镜像，不包含启动链、分区和设备专用刷写格式；
+* 静态设备节点不会进入 custom 归档或镜像，依赖目标启动时的 devtmpfs/udev；
+* sidecar 集合和 custom/image 组合不是跨文件事务，调用方必须以命令退出码和完整制品集合共同判断成功；
+* 脱敏只覆盖已识别的 proxy、账户和命令字段；不要在 mirror URL、普通 hook 环境变量或自定义参数中放置凭据。
+
+== 20. 关键设计不变量 ==
+
+维护和扩展实现时必须保持以下不变量：
+
+# 设备选择与发行版 profile 分离，目标架构由设备入口注入；
+# 所有外部路径在使用前规范化并进行边界检查；
+# worker 只写临时输出，宿主验证后才发布最终制品；
+# 消费 rootfs-builder 产物时默认验证 checksum、manifest 和目标三元组；
+# overlay 顺序和 worker 阶段顺序可预测且记录在 manifest/report 中；
+# 主制品发布前必须完成 worker 和格式校验，每个 sidecar 必须通过临时文件原子替换；
+# 已识别的代理凭据、密码 hash、SSH key 和敏感命令参数必须在日志或有效配置中脱敏；
+# 构建器不调用 sudo，不隐式修改宿主全局安全或 binfmt 设置；
+# Debian 与 Ubuntu 共享构建机制，发行版差异由 defaults 和 profile 表达；
+# 新输入、新阶段和新制品必须同时具备校验、日志、元数据和测试。
+
+== 21. 术语表 ==
+
+{| class="wikitable"
+|-
+! 术语
+! 含义
+|-
+| Base rootfs
+| mmdebstrap 生成的、未应用设备 overlay/firmware/本地包的可复用归档。
+|-
+| Custom rootfs
+| 在 base 上完成设备和系统定制后的归档。
+|-
+| Profile
+| 描述发行版、suite、包集、系统设置和输出策略的 YAML。
+|-
+| Device definition
+| 选择架构/profile并描述设备 overlay、firmware 和本地包的 <code>device.yaml</code>。
+|-
+| Worker
+| 在 user/mount namespace 中执行 rootfs 文件系统修改的 Python 子进程。
+|-
+| Sidecar
+| 与主制品同路径、通过追加后缀保存的 manifest、checksum、日志等伴随文件。
+|-
+| Snapshot
+| 固定到特定时间点的发行版软件源视图。
+|-
+| Install action
+| 本地二进制包在构建期安装、解包或仅暂存到目标系统的策略。
+|}

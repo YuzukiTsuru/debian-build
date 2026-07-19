@@ -3,7 +3,8 @@ __pycache__/
 *.py[cod]
 /src/*.egg-info/
 
-docs/
+docs/*
+!docs/BUILD_SYSTEM.mediawiki
 
 # Local development tools
 /.venv/
